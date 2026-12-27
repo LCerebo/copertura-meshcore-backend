@@ -45,7 +45,7 @@ jobs:
       - name: Calcolo
         run: |
           set -o pipefail
-          python copertura_meshcore_itm.py --itm ./libitm.so --aggiorna --processi 4 | tee log.txt
+          python copertura_meshcore_itm.py --itm ./libitm.so --aggiorna --pulisci --processi 4 | tee log.txt
           SITI=$(grep -oP '\d+(?= siti$)' log.txt)
           test "$SITI" -gt 800 || { echo "Solo $SITI siti: non pubblico"; exit 1; }
 
