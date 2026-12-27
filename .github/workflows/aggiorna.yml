@@ -1,11 +1,9 @@
 name: Aggiorna mappa
 
 on:
-  # Permette l'avvio manuale dalla pagina Actions del repository.
-  workflow_dispatch:
+  workflow_dispatch:          # pulsante "Run workflow"
   schedule:
-    # Ogni lunedi alle 02:00 UTC.
-    - cron: "0 2 * * 1"
+    - cron: "0 2 * * 1"       # ogni lunedi' alle 02:00 UTC
 
 permissions:
   contents: write
@@ -24,12 +22,10 @@ jobs:
           python-version: "3.12"
 
       - name: Librerie
-        # Dipendenze per il calcolo numerico, il download HTTP e la mappa HTML.
         run: pip install numpy pillow requests folium
 
       - name: Compila ITM
         run: |
-          # Fixa una revisione nota dell'implementazione ITM per risultati riproducibili.
           git clone -q https://github.com/NTIA/itm.git /tmp/itm
           cd /tmp/itm
           git checkout -q 62168e686e8af4a234cf3f8067d80b543a5d52ef
@@ -37,11 +33,12 @@ jobs:
           sed -i 's/^#define DLLEXPORT.*/#define DLLEXPORT extern "C"/' include/itm.h
           g++ -O2 -shared -fPIC src/*.cpp -o "$GITHUB_WORKSPACE/libitm.so"
 
-      - name: Terreno gia' scaricato
-        uses: actions/cache@v4
+      - name: Recupera terreno e calcoli precedenti
+        uses: actions/cache/restore@v4
         with:
-          # Riusa le tessere DEM gia scaricate per evitare download ripetuti.
-          path: dem_cache
+          path: |
+            dem_cache
+            cache_rpt
           key: dem-${{ github.run_id }}
           restore-keys: dem-
 
@@ -49,16 +46,17 @@ jobs:
         run: |
           set -o pipefail
           python copertura_meshcore_itm.py --itm ./libitm.so --aggiorna --processi 4 | tee log.txt
-          # Evita pubblicazioni parziali se lo snapshot contiene pochi ripetitori.
           SITI=$(grep -oP '\d+(?= siti$)' log.txt)
           test "$SITI" -gt 800 || { echo "Solo $SITI siti: non pubblico"; exit 1; }
 
-      - name: Salva i nuovi ripetitori
-        run: |
-          git config user.name "github-actions"
-          git config user.email "github-actions@users.noreply.github.com"
-          git add -A cache_rpt
-          git diff --cached --quiet || { git commit -qm "Aggiorna cache ripetitori"; git push -q; }
+      - name: Copia di sicurezza di terreno e calcoli
+        if: always()          # anche se un passaggio precedente fallisce
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            dem_cache
+            cache_rpt
+          key: dem-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Pubblica su Cloudflare
         env:
@@ -69,3 +67,13 @@ jobs:
           mv copertura.html sito/index.html
           mv copertura_tiles sito/
           npx --yes wrangler@4 deploy --assets=sito --name copertura-meshcore-italia --compatibility-date 2026-12-01
+
+      - name: Salva i nuovi ripetitori
+        run: |
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add -A cache_rpt
+          git diff --cached --quiet && exit 0
+          git commit -qm "Aggiorna cache ripetitori"
+          git pull -q --rebase --autostash
+          git push -q
