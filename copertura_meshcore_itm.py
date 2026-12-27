@@ -13,7 +13,7 @@
 
 Guida completa: LEGGIMI.md
 """
-import argparse, csv, ctypes, faulthandler, functools, hashlib, io, json, math, os, pathlib, re, shutil, sys, threading, time
+import argparse, csv, ctypes, faulthandler, functools, hashlib, io, json, math, os, pathlib, re, sys, threading, time
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 import numpy as np
 import requests
@@ -364,8 +364,8 @@ def durata(secondi):
 
 
 def salva_tessere(dati, gx0, gy0, z, colori, cartella):
-    print(f"{cartella}: elimino le tessere vecchie...", flush=True)
-    shutil.rmtree(cartella, ignore_errors=True)
+    # niente cancellazione in blocco: si riscrive solo cio' che cambia
+    create, scritte = set(), 0
     x0, y0 = gx0, gy0
     for liv in range(z, 4, -1):
         print(f"{cartella}: zoom {liv}", flush=True)
@@ -380,11 +380,29 @@ def salva_tessere(dati, gx0, gy0, z, colori, cartella):
                 if blocco.any():
                     f = pathlib.Path(cartella, str(liv), str(tx), f"{ty}.png")
                     f.parent.mkdir(parents=True, exist_ok=True)
-                    Image.fromarray(colori[blocco]).save(f)
+                    buf = io.BytesIO()
+                    Image.fromarray(colori[blocco]).save(buf, "PNG")
+                    nuovo = buf.getvalue()
+                    create.add(f)
+                    if not f.exists() or f.read_bytes() != nuovo:
+                        f.write_bytes(nuovo)
+                        scritte += 1
         # dimezza per il livello successivo, allineato alla griglia
         dati = np.pad(dati, ((y0 % 2, (y0 + h) % 2), (x0 % 2, (x0 + w) % 2)))
         dati = dati.reshape(dati.shape[0] // 2, 2, dati.shape[1] // 2, 2).max(axis=(1, 3))
         x0, y0 = x0 // 2, y0 // 2
+    vecchie = [f for f in pathlib.Path(cartella).glob("*/*/*.png") if f not in create]
+    print(f"{cartella}: {scritte} tessere scritte, {len(vecchie)} vecchie da eliminare", flush=True)
+    bloccate = 0
+    for i, f in enumerate(vecchie, 1):
+        try:
+            f.unlink()
+        except OSError:
+            bloccate += 1
+        if i % 500 == 0:
+            print(f"  eliminate {i}/{len(vecchie)}", flush=True)
+    if bloccate:
+        print(f"  ATTENZIONE: {bloccate} file bloccati, non eliminati")
 
 
 def argomenti():
@@ -398,19 +416,26 @@ def argomenti():
                            help=f"(default {val})")
     p.add_argument("--aggiorna", action=argparse.BooleanOptionalAction, default=CONFIG["aggiorna"],
                    help="riscarica i nodi (--no-aggiorna per non farlo)")
+    p.add_argument("--pulisci", action="store_true",
+                   help="elimina dalla cache anche i calcoli fatti con parametri superati")
     return vars(p.parse_args())
 
 
-def pulisci_cache(nodes):
-    """Elimina i risultati dei ripetitori spariti dallo snapshot."""
+def pulisci_cache(nodes, c):
+    """Elimina i risultati dei ripetitori spariti (e, con --pulisci, quelli superati)."""
     if len(nodes) < 100 or not CACHE_RPT.exists():    # snapshot sospetto: non toccare
         return
     presenti = {posizione(n[1], n[2]) for n in nodes}
-    vecchi = [f for f in CACHE_RPT.glob("*.npz") if f.stem.rsplit("_", 1)[0] not in presenti]
+    firma = file_cache(0, 0, c).stem.rsplit("_", 1)[1]    # parametri attuali
+    vecchi = []
+    for f in CACHE_RPT.glob("*.npz"):
+        dove, sua = f.stem.rsplit("_", 1)
+        if dove not in presenti or (c["pulisci"] and sua != firma):
+            vecchi.append(f)
     for f in vecchi:
         f.unlink()
     if vecchi:
-        print(f"Cache: eliminati {len(vecchi)} ripetitori non piu' presenti")
+        print(f"Cache: eliminati {len(vecchi)} file non piu' utili")
 
 
 def main():
@@ -428,7 +453,7 @@ def main():
             print(f"Aggiornamento non riuscito: {e}")
 
     nodes, _ = load_nodes(c["nodi"], c["h_tx"])
-    pulisci_cache(nodes)
+    pulisci_cache(nodes, c)
     visti = [r[4] for r in nodes if r[4]]
     if c["giorni"] and visti:
         limite = max(visti) - c["giorni"] * 86400
@@ -525,6 +550,7 @@ def salva_html(siti, c, gx0, gy0, gx1, gy1):
 .mc-num{display:flex;justify-content:space-between;margin-bottom:10px}
 .mc-n{display:flex;align-items:center;gap:4px}
 .mc-n i{width:10px;height:10px;border-radius:50%;display:inline-block}
+.mc-data{margin-top:8px;font-size:11px;color:#94a3b8}
 .mc-box input{width:100%;accent-color:#10b981}
 .leaflet-control-layers,.leaflet-tooltip{border-radius:10px!important;font:12px system-ui,Segoe UI,sans-serif}
 .mc-btn{position:fixed;right:12px;bottom:36px;z-index:10000;border:0;border-radius:20px;padding:10px 16px;
@@ -538,7 +564,9 @@ def salva_html(siti, c, gx0, gy0, gx1, gy1):
         f'<div class="mc-tick"><span>{c["scala_min"]:.0f}</span><span>{medio:.0f}</span>'
         f'<span>&ge; {c["scala_max"]:.0f}</span></div>'
         f'<h4>Numero di ripetitori</h4><div class="mc-num">{numeri}</div>'
-        'Opacit&agrave; copertura<input type="range" id="mc-op" min="0" max="100" value="100"></div>'
+        'Opacit&agrave; copertura<input type="range" id="mc-op" min="0" max="100" value="100">'
+        f'<div class="mc-data">{len(siti)} ripetitori - aggiornata il '
+        f'<span id="mc-data" data-t="{int(time.time() * 1000)}"></span></div></div>'
         '<button class="mc-btn" id="mc-btn">Nascondi pannelli</button>')
     mappa, gruppo, sfondo_osm = m.get_name(), layer.get_name(), osm.get_name()
     strati = ",".join(t.get_name() for t in coperture)
@@ -562,6 +590,9 @@ window.addEventListener("load", function () {{
     var pulito = document.body.classList.toggle("mc-pulito");
     btn.textContent = pulito ? "Mostra pannelli" : "Nascondi pannelli";
   }});
+  var d = document.getElementById("mc-data");    // ora italiana
+  d.textContent = new Date(Number(d.dataset.t)).toLocaleString("it-IT",
+    {{ timeZone: "Europe/Rome", dateStyle: "short", timeStyle: "short" }});
   function punti() {{    // puntini piccoli da lontano, grandi da vicino
     var r = Math.max(2, Math.min(7, {mappa}.getZoom() - 5));
     {gruppo}.eachLayer(function (p) {{ p.setRadius(r); p.setStyle({{weight: r < 4 ? 0.8 : 1.5}}); }});
