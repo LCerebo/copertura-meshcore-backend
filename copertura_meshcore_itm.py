@@ -49,7 +49,7 @@ CONFIG = dict(
     margine_confine=15.0,   # km di copertura mostrati oltre il confine
     max_collegamento=150.0,  # km: oltre, probabile errore di attribuzione (0 = mostra tutti)
     itm="itm.dll",
-    nascondi_deboli=0.5,   # frazione dei collegamenti meno usati da non mostrare (0 = tutti)
+    nascondi_deboli=0.0,   # frazione dei collegamenti meno usati da non mostrare (0 = tutti)
     aggiorna=True,     # True/False = riscarica i nodi a ogni avvio
 )
 # ===========================================================================
@@ -603,7 +603,7 @@ def main():
 
 
 STILE = """<style>
-.mc{position:fixed;top:12px;left:12px;z-index:1100;width:220px;max-height:calc(100% - 24px);overflow:auto;
+.mc{position:fixed;top:12px;left:12px;z-index:1100;width:250px;max-height:calc(100% - 24px);overflow:auto;
  border-radius:14px;background:rgba(255,255,255,.95);color:#111827;font:12px system-ui,Segoe UI,sans-serif;
  box-shadow:0 4px 20px rgba(0,0,0,.18)}
 .mc header{display:flex;justify-content:space-between;align-items:center;padding:8px 10px;cursor:pointer}
@@ -619,6 +619,8 @@ STILE = """<style>
 .mc .seg button{flex:1}
 .mc .seg button.on{background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.15);font-weight:600}
 .mc .riga{display:flex;align-items:center;gap:6px;margin-top:6px}
+.mc label.voce{display:flex;align-items:center;gap:4px;margin:0 8px 0 0;text-transform:none;font-weight:400;color:inherit}
+.mc .voce i{display:inline-block;width:14px}
 .mc .barra{height:8px;border-radius:4px;margin-top:10px}
 .mc .tacche{display:flex;justify-content:space-between;font-size:11px;color:#6b7280;margin-top:3px}
 .mc .tacche i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:3px}
@@ -631,14 +633,15 @@ PANNELLO = """<div class="mc" id="mc">
 <header id="mc-testa"><b>Copertura MeshCore</b><span id="mc-freccia">&#9650;</span></header>
 <main>
  <div class="seg" id="mc-vista"><button data-v="0" class="on">Segnale</button>
-  <button data-v="1">Numero</button><button data-v="-1">Nessuna</button></div>
+  <button data-v="1">Numero</button><button data-v="-1">Nessuna</button>
+  <button id="mc-link" class="on">Link</button></div>
  <div id="mc-leg0"><div class="barra" style="background:linear-gradient(90deg,__GRAD__)"></div>
   <div class="tacche"><span>__MIN__ dBm</span><span>__MED__</span><span>&ge; __MAX__</span></div></div>
  <div id="mc-leg1" class="tacche" style="margin-top:10px;display:none">__NUMERI__</div>
  <div class="riga op"><span>Opacit&agrave;</span><input type="range" id="mc-op" min="0" max="100" value="100"></div>
  <label>Sfondo</label><select id="mc-sfondo"></select>
- <div class="riga" id="mc-riga-link"><input type="checkbox" id="mc-link" checked><span>Collegamenti</span></div>
- <div class="tacche" id="mc-leg-link"><span><i style="background:#f97316"></i>secondari</span><span><i style="background:#dc2626"></i>principali</span></div>
+ <div class="riga" id="mc-leg-link"><label class="voce"><input type="checkbox" id="mc-dorsali" checked><i style="background:#dc2626;height:3px"></i>Dorsali</label>
+  <label class="voce"><input type="checkbox" id="mc-locali" checked><i style="background:#059669;height:2px"></i>Locali</label></div>
  <div class="riga"><input type="checkbox" id="mc-rpt" checked><span>Mostra ripetitori</span></div>
  <div class="nota">Stima, non garanzia di copertura.<br>__N__ ripetitori &middot; <span id="mc-data"></span></div>
 </main></div>"""
@@ -664,7 +667,7 @@ window.addEventListener("load", function () {
   sfondo(scelta);
 
   // copertura
-  var bottoni = $("mc-vista").querySelectorAll("button");
+  var bottoni = $("mc-vista").querySelectorAll("button[data-v]");
   function vista(v) {
     strati.forEach(function (t, i) { if (i === v) t.addTo(mappa); else mappa.removeLayer(t); });
     bottoni.forEach(function (b) { b.classList.toggle("on", Number(b.dataset.v) === v); });
@@ -678,22 +681,47 @@ window.addEventListener("load", function () {
     strati.forEach(function (t) { t.setOpacity(v); });
   };
 
-  // collegamenti: spessore e colore crescono con il traffico (scala logaritmica)
-  var link = __LINK__, rete = L.layerGroup(), telaLink = L.canvas();
-  // principali = il 20% piu' trafficato tra quelli mostrati
-  var alta = link.length ? link[Math.floor(link.length * 0.8)][4] : 0;
+  // collegamenti: dorsali (molto usati, o lunghi e usati) e locali (tutti gli altri)
+  var link = __LINK__, telaLink = L.canvas();
+  var dorsali = L.layerGroup(), locali = L.layerGroup(), linee = [];
+  var usi = link.map(function (l) { return l[4]; });    // gia' in ordine crescente
+  var alto = usi[Math.floor(usi.length * 0.85)], medio = usi[Math.floor(usi.length * 0.5)];
+  function nome(lat, lon) {
+    var trovato = "?", min = 300;    // metri
+    siti.forEach(function (s) {
+      var d = mappa.distance([lat, lon], [s[1], s[2]]);
+      if (d < min) { min = d; trovato = s[0]; }
+    });
+    return trovato;
+  }
   link.forEach(function (l) {
-    var top = l[4] >= alta;
-    L.polyline([[l[0], l[1]], [l[2], l[3]]], {renderer: telaLink, weight: top ? 4 : 1,
-        opacity: top ? 0.95 : 0.45, color: top ? "#dc2626" : "#f97316"})
-      .bindTooltip(l[4] + " passaggi medi in 6 ore", {sticky: true}).addTo(rete);
+    var km = mappa.distance([l[0], l[1]], [l[2], l[3]]) / 1000;
+    var dorsale = l[4] >= alto || (km >= 50 && l[4] >= medio);
+    var linea = L.polyline([[l[0], l[1]], [l[2], l[3]]], {renderer: telaLink,
+        color: dorsale ? "#dc2626" : "#059669", opacity: dorsale ? 0.8 : 0.55});
+    linea.bindTooltip(function () {
+      var t = document.createElement("span");
+      t.textContent = nome(l[0], l[1]) + " \u2194 " + nome(l[2], l[3]) + " \u00b7 "
+                      + Math.round(km) + " km \u00b7 " + l[4] + " passaggi/6 h";
+      return t;
+    }, {sticky: true}).addTo(dorsale ? dorsali : locali);
+    linee.push([linea, dorsale]);
   });
-  if (link.length) rete.addTo(mappa);
-  else { $("mc-riga-link").style.display = "none"; $("mc-leg-link").style.display = "none"; }
-  $("mc-link").onchange = function () {
-    if (this.checked) rete.addTo(mappa); else mappa.removeLayer(rete);
-    $("mc-leg-link").style.display = this.checked ? "" : "none";
-  };
+  function spessore() {    // sottili da lontano, piu' marcati da vicino
+    var f = mappa.getZoom() < 8 ? 0.6 : 1;
+    linee.forEach(function (x) { x[0].setStyle({weight: f * (x[1] ? 2.2 : 1.2)}); });
+  }
+  function collegamenti() {
+    var on = $("mc-link").classList.contains("on");
+    [[locali, "mc-locali"], [dorsali, "mc-dorsali"]].forEach(function (g) {
+      if (on && $(g[1]).checked) g[0].addTo(mappa); else mappa.removeLayer(g[0]);
+    });
+    $("mc-leg-link").style.display = on ? "" : "none";
+  }
+  mappa.on("zoomend", spessore);
+  spessore();
+  collegamenti();
+  if (!link.length) { $("mc-link").style.display = "none"; $("mc-leg-link").style.display = "none"; }
 
   // ripetitori
   var gruppo = L.layerGroup().addTo(mappa);
@@ -711,6 +739,14 @@ window.addEventListener("load", function () {
   }
   mappa.on("zoomend", misura);
   misura();
+  function sopra() {
+    if (mappa.hasLayer(gruppo)) punti.forEach(function (p) { p.bringToFront(); });
+  }
+  $("mc-link").onclick = function () {
+    this.classList.toggle("on"); collegamenti(); sopra();
+    if (!link.length) $("mc-leg-link").style.display = "none";
+  };
+  $("mc-dorsali").onchange = $("mc-locali").onchange = function () { collegamenti(); sopra(); };
   $("mc-rpt").onchange = function () {
     if (this.checked) gruppo.addTo(mappa); else mappa.removeLayer(gruppo);
   };
