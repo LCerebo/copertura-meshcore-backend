@@ -4,6 +4,9 @@ Questo progetto genera una mappa interattiva della copertura stimata dei
 ripetitori MeshCore in Italia. Il calcolo usa il modello radio ITM
 (Longley-Rice) della NTIA e dati di elevazione del terreno.
 
+Visualizza il risultato aggiornato su
+[copertura-meshcore-italia.tanghez.workers.dev](https://copertura-meshcore-italia.tanghez.workers.dev).
+
 Il risultato include:
 
 - mappe a tessere per il segnale stimato e il numero di ripetitori;
