@@ -112,8 +112,6 @@ Il workflow `.github/workflows/aggiorna.yml` aggiorna la mappa ogni lunedì
 alle 02:00 UTC e può essere avviato manualmente da GitHub Actions. Scarica lo
 snapshot, aggiorna le cache e pubblica su Cloudflare Pages/Workers Assets;
 riutilizza i calcoli ITM già validi e pubblica solo se trova più di 800 siti.
-La pubblicazione richiede i secret `CLOUDFLARE_API_TOKEN` e
-`CLOUDFLARE_ACCOUNT_ID`.
 
 Il workflow `.github/workflows/raccogli.yml` campiona i collegamenti ogni
 quattro ore tramite `raccogli.py` e aggiorna la cartella `traffico/`.
