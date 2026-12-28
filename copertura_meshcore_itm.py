@@ -13,7 +13,7 @@
 
 Guida completa: LEGGIMI.md
 """
-import argparse, csv, ctypes, faulthandler, functools, gzip, hashlib, io, json, math, os, pathlib, re, sys, threading, time
+import argparse, csv, ctypes, faulthandler, functools, gzip, hashlib, heapq, io, json, math, os, pathlib, re, sys, threading, time
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 import numpy as np
 import requests
@@ -52,6 +52,7 @@ CONFIG = dict(
     nascondi_deboli=0.0,   # frazione dei collegamenti meno usati da non mostrare (0 = tutti)
     dorsale_km=40.0,       # dorsale: lunga almeno cosi'...
     dorsale_passaggi=9.0,  # ...e con almeno questi passaggi medi in 6 ore
+    dorsale_centralita=0.10,  # oppure: nella frazione di tratte piu' centrali (0 = no)
     aggiorna=True,     # True/False = riscarica i nodi a ogni avvio
 )
 # ===========================================================================
@@ -473,6 +474,43 @@ def dentro(m, lat, lon, gx0, gy0, z, passo=8):
     return 0 <= i < m.shape[0] and 0 <= j < m.shape[1] and bool(m[i, j])
 
 
+def centralita(archi):
+    """Per ogni collegamento, quanti percorsi migliori lo attraversano (algoritmo di Brandes).
+    Il costo di una tratta e' 1/radice(passaggi): le piu' usate vengono preferite."""
+    chiavi = [((round(a, 3), round(b, 3)), (round(d, 3), round(e, 3))) for a, b, d, e, _ in archi]
+    rete = {}
+    for (u, v), x in zip(chiavi, archi):
+        costo = 1 / math.sqrt(max(x[4], 0.1))
+        rete.setdefault(u, {})[v] = costo
+        rete.setdefault(v, {})[u] = costo
+    totale = {}
+    for origine in rete:
+        dist, vie, prima, ordine = {origine: 0.0}, {origine: 1}, {}, []
+        coda, fatti = [(0.0, origine)], set()
+        while coda:
+            d, u = heapq.heappop(coda)
+            if u in fatti:
+                continue
+            fatti.add(u)
+            ordine.append(u)
+            for v, costo in rete[u].items():
+                nd = d + costo
+                if v not in dist or nd < dist[v] - 1e-12:
+                    dist[v], vie[v], prima[v] = nd, vie[u], [u]
+                    heapq.heappush(coda, (nd, v))
+                elif v not in fatti and abs(nd - dist[v]) <= 1e-12:
+                    vie[v] += vie[u]
+                    prima[v].append(u)
+        peso = dict.fromkeys(ordine, 0.0)
+        for v in reversed(ordine):
+            for u in prima.get(v, ()):
+                quota = vie[u] / vie[v] * (1 + peso[v])
+                peso[u] += quota
+                arco = frozenset((u, v))
+                totale[arco] = totale.get(arco, 0.0) + quota
+    return [totale.get(frozenset(k), 0.0) for k in chiavi]
+
+
 def carica_traffico(c, cartella=pathlib.Path("traffico")):
     """Media dei passaggi per finestra di 6 ore di ogni collegamento, sui campioni salvati."""
     campioni = sorted(cartella.glob("*.json.gz"))
@@ -495,7 +533,11 @@ def carica_traffico(c, cartella=pathlib.Path("traffico")):
         soglia = np.quantile([x[4] for x in out], min(c["nascondi_deboli"], 1))
         out = [x for x in out if x[4] >= soglia]
         print(f"  mostrati {len(out)} collegamenti (almeno {soglia:.1f} passaggi)")
-    return out
+    # sesto valore: 1 se la tratta e' tra le piu' centrali della rete
+    valori = centralita(out)
+    quante = int(len(out) * c["dorsale_centralita"])
+    soglia = sorted(valori, reverse=True)[quante - 1] if quante > 0 else math.inf
+    return [x + [int(v >= soglia and v > 0)] for x, v in zip(out, valori)]
 
 
 def pulisci_cache(nodes, c):
@@ -696,13 +738,16 @@ window.addEventListener("load", function () {
   }
   link.forEach(function (l) {
     var km = mappa.distance([l[0], l[1]], [l[2], l[3]]) / 1000;
-    var dorsale = km >= __DKM__ && l[4] >= __DPASS__;
+    var lunga = km >= __DKM__ && l[4] >= __DPASS__, ponte = l[5] === 1;
+    var dorsale = lunga || ponte;
+    var motivo = lunga && ponte ? "lunga, trafficata e ponte" : lunga ? "lunga e trafficata"
+                 : ponte ? "ponte" : "locale";
     var linea = L.polyline([[l[0], l[1]], [l[2], l[3]]], {renderer: telaLink,
         color: dorsale ? "#dc2626" : "#059669", opacity: dorsale ? 0.8 : 0.55});
     linea.bindTooltip(function () {
       var t = document.createElement("span");
       t.textContent = nome(l[0], l[1]) + " \u2194 " + nome(l[2], l[3]) + " \u00b7 "
-                      + Math.round(km) + " km \u00b7 " + l[4] + " passaggi/6 h";
+                      + Math.round(km) + " km \u00b7 " + l[4] + " passaggi/6 h (" + motivo + ")";
       return t;
     }, {sticky: true}).addTo(dorsale ? dorsali : locali);
     linee.push([linea, dorsale]);
@@ -728,8 +773,8 @@ window.addEventListener("load", function () {
   var punti = siti.map(function (s) {
     var testo = document.createElement("span");
     testo.textContent = s[0];
-    var p = L.circleMarker([s[1], s[2]], {renderer: telaLink, color: "#fff", weight: 1,
-                                          fillColor: "#111827", fillOpacity: 1})
+    var p = L.circleMarker([s[1], s[2]], {renderer: telaLink, color: "#fff", weight: 1.5,
+                                          fillColor: "#16a34a", fillOpacity: 1})
              .bindTooltip(testo).addTo(gruppo);
     return p;
   });
