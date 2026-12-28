@@ -607,14 +607,14 @@ STILE = """<style>
 .mc label{display:block;margin:8px 0 3px;font-size:11px;font-weight:600;color:#6b7280;text-transform:uppercase}
 .mc input[type=search],.mc select{box-sizing:border-box;width:100%;padding:4px 8px;border:1px solid #d1d5db;
  border-radius:8px;background:#fff;color:#111827;font:inherit}
-.mc input[type=range]{display:block;width:65%;margin-left:auto;accent-color:#2563eb}
-.mc .livelli{display:grid;grid-template-columns:1fr 1fr;gap:5px}
-.mc button{border:1px solid #e5e7eb;border-radius:8px;padding:6px 3px;background:#fff;color:#6b7280;font:inherit;cursor:pointer}
-.mc .livelli button.on{background:#eff6ff;border-color:#2563eb;color:#1d4ed8;font-weight:600}
-.mc button:disabled{opacity:.4;cursor:default}
-.mc .leg{margin-top:8px}.mc .leg b{font-size:11px;font-weight:600}
-.mc .largo{width:100%;margin-top:8px;background:#2563eb;border-color:#2563eb;color:#fff}
-.mc .barra{height:8px;border-radius:4px;margin-top:4px}
+.mc input[type=range]{width:100%;accent-color:#2563eb}
+.mc .seg{display:flex;background:#f3f4f6;border-radius:9px;padding:3px;gap:3px}
+.mc button{border:0;border-radius:7px;padding:5px 3px;background:transparent;color:inherit;font:inherit;cursor:pointer}
+.mc .seg button{flex:1}
+.mc .seg button.on{background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.15);font-weight:600}
+.mc .largo{width:100%;margin-top:8px;background:#2563eb;color:#fff}
+.mc .riga{display:flex;align-items:center;gap:6px;margin-top:6px}
+.mc .barra{height:8px;border-radius:4px;margin-top:10px}
 .mc .tacche{display:flex;justify-content:space-between;font-size:11px;color:#6b7280;margin-top:3px}
 .mc .tacche i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:3px}
 .mc .nota{margin-top:8px;font-size:10px;color:#9ca3af}
@@ -625,17 +625,19 @@ STILE = """<style>
 PANNELLO = """<div class="mc" id="mc">
 <header id="mc-testa"><b>Copertura MeshCore</b><span id="mc-freccia">&#9650;</span></header>
 <main>
- <label>Livelli</label>
- <div class="livelli">
-  <button id="mc-b-segnale" class="on">Segnale</button><button id="mc-b-numero">Numero rpt</button>
-  <button id="mc-b-link" class="on">Collegamenti</button><button id="mc-b-rpt" class="on">Ripetitori</button>
- </div>
- <div id="mc-l-segnale" class="leg"><b>Segnale (dBm)</b><div class="barra" style="background:linear-gradient(90deg,__GRAD__)"></div>
-  <div class="tacche"><span>__MIN__</span><span>__MED__</span><span>&ge; __MAX__</span></div></div>
- <div id="mc-l-numero" class="leg"><b>Ripetitori ricevibili</b><div class="tacche">__NUMERI__</div></div>
- <div id="mc-l-link" class="leg"><b>Traffico</b><div class="tacche"><span><i style="background:#38bdf8"></i>medio</span><span><i style="background:#f97316"></i>alto</span><span><i style="background:#dc2626"></i>principali</span></div></div>
+ <div class="seg" id="mc-vista"><button data-v="0" class="on">Segnale</button>
+  <button data-v="1">Numero</button><button data-v="-1">Nessuna</button></div>
+ <div id="mc-leg0"><div class="barra" style="background:linear-gradient(90deg,__GRAD__)"></div>
+  <div class="tacche"><span>__MIN__ dBm</span><span>__MED__</span><span>&ge; __MAX__</span></div></div>
+ <div id="mc-leg1" class="tacche" style="margin-top:10px;display:none">__NUMERI__</div>
  <label>Opacit&agrave; copertura</label><input type="range" id="mc-op" min="0" max="100" value="100">
  <label>Sfondo</label><select id="mc-sfondo"></select>
+ <label>Cerca ripetitore</label><input type="search" id="mc-cerca" list="mc-nomi" placeholder="Nome...">
+ <datalist id="mc-nomi"></datalist>
+ <div class="riga" id="mc-riga-link"><input type="checkbox" id="mc-link" checked><span>Collegamenti</span></div>
+ <div class="tacche" id="mc-leg-link"><span><i style="background:#38bdf8"></i>poco usati</span><span><i style="background:#f97316"></i>medi</span><span><i style="background:#dc2626"></i>autostrade</span></div>
+ <div class="riga"><input type="checkbox" id="mc-rpt" checked><span>Mostra ripetitori</span></div>
+ <button class="largo" id="mc-pos">La mia posizione</button>
  <div class="nota">Stima, non garanzia di copertura.<br>__N__ ripetitori &middot; <span id="mc-data"></span></div>
 </main></div>"""
 
@@ -659,6 +661,16 @@ window.addEventListener("load", function () {
   $("mc-sfondo").onchange = function () { sfondo(this.value); };
   sfondo(scelta);
 
+  // copertura
+  var bottoni = $("mc-vista").querySelectorAll("button");
+  function vista(v) {
+    strati.forEach(function (t, i) { if (i === v) t.addTo(mappa); else mappa.removeLayer(t); });
+    bottoni.forEach(function (b) { b.classList.toggle("on", Number(b.dataset.v) === v); });
+    $("mc-leg0").style.display = v === 0 ? "" : "none";
+    $("mc-leg1").style.display = v === 1 ? "" : "none";
+  }
+  bottoni.forEach(function (b) { b.onclick = function () { vista(Number(b.dataset.v)); }; });
+  vista(0);
   $("mc-op").oninput = function () {
     var v = this.value / 100;
     strati.forEach(function (t) { t.setOpacity(v); });
@@ -666,22 +678,30 @@ window.addEventListener("load", function () {
 
   // collegamenti: spessore e colore crescono con il traffico (scala logaritmica)
   var link = __LINK__, rete = L.layerGroup(), telaLink = L.canvas();
-  var massimo = Math.log1p(link.length ? Math.max(link[link.length - 1][4], 1) : 1);
+  var massimo = Math.log1p(link.length ? link[link.length - 1][4] : 1);
   link.forEach(function (l) {
     var t = Math.log1p(l[4]) / massimo;
-    if (t < 0.3) return;
-    L.polyline([[l[0], l[1]], [l[2], l[3]]], {renderer: telaLink, weight: 1 + 4 * t * t,
-        opacity: 0.45 + 0.5 * t, color: t > 0.75 ? "#dc2626" : t > 0.45 ? "#f97316" : "#38bdf8"})
+    L.polyline([[l[0], l[1]], [l[2], l[3]]], {renderer: telaLink, weight: 0.5 + 2 * t * t,
+        opacity: 0.25 + 0.55 * t, color: t > 0.66 ? "#dc2626" : t > 0.4 ? "#f97316" : "#38bdf8"})
       .bindTooltip(l[4] + " passaggi medi in 6 ore", {sticky: true}).addTo(rete);
   });
+  if (link.length) rete.addTo(mappa);
+  else { $("mc-riga-link").style.display = "none"; $("mc-leg-link").style.display = "none"; }
+  $("mc-link").onchange = function () {
+    if (this.checked) rete.addTo(mappa); else mappa.removeLayer(rete);
+    $("mc-leg-link").style.display = this.checked ? "" : "none";
+  };
+
   // ripetitori
-  var gruppo = L.layerGroup().addTo(mappa);
+  var gruppo = L.layerGroup().addTo(mappa), perNome = {};
   var punti = siti.map(function (s) {
     var testo = document.createElement("span");
     testo.textContent = s[0];
     var p = L.circleMarker([s[1], s[2]], {renderer: telaLink, color: "#fff", weight: 1,
                                           fillColor: "#111827", fillOpacity: 1})
              .bindTooltip(testo).addTo(gruppo);
+    perNome[s[0]] = p;
+    $("mc-nomi").appendChild(new Option(s[0]));
     return p;
   });
   function misura() {
@@ -690,24 +710,29 @@ window.addEventListener("load", function () {
   }
   mappa.on("zoomend", misura);
   misura();
-  // livelli: ognuno si accende e spegne da solo, anche insieme
-  var livelli = {segnale: strati[0], numero: strati[1], link: rete, rpt: gruppo};
-  function attiva(nome, si) {
-    if (si) livelli[nome].addTo(mappa); else mappa.removeLayer(livelli[nome]);
-    $("mc-b-" + nome).classList.toggle("on", si);
-    var leg = $("mc-l-" + nome);
-    if (leg) leg.style.display = si ? "" : "none";
-  }
-  Object.keys(livelli).forEach(function (nome) {
-    var b = $("mc-b-" + nome);
-    b.onclick = function () { attiva(nome, !b.classList.contains("on")); };
-    attiva(nome, b.classList.contains("on"));
+  $("mc-rpt").onchange = function () {
+    if (this.checked) gruppo.addTo(mappa); else mappa.removeLayer(gruppo);
+  };
+  $("mc-cerca").onchange = function () {
+    var p = perNome[this.value];
+    if (!p) return;
+    $("mc-rpt").checked = true;
+    gruppo.addTo(mappa);
+    mappa.setView(p.getLatLng(), 12);
+    p.openTooltip();
+    if (window.innerWidth <= 600) apri(false);
+  };
+
+  // posizione dell'utente (serve https)
+  var io = null;
+  $("mc-pos").onclick = function () { mappa.locate({setView: true, maxZoom: 12}); };
+  mappa.on("locationfound", function (e) {
+    if (io) mappa.removeLayer(io);
+    io = L.circleMarker(e.latlng, {radius: 8, color: "#fff", weight: 3, fillColor: "#2563eb",
+                                   fillOpacity: 1}).addTo(mappa);
   });
-  if (!link.length) {    // nessun campione di traffico: tasto disattivato
-    attiva("link", false);
-    $("mc-b-link").disabled = true;
-    $("mc-b-link").title = "Dati di traffico non ancora disponibili";
-  }
+  mappa.on("locationerror", function () { alert("Posizione non disponibile"); });
+
   // apri / chiudi
   function apri(si) {
     box.classList.toggle("chiuso", !si);
