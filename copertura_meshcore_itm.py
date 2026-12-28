@@ -311,12 +311,18 @@ def copertura_sito(lat, lon, c):
     asse = np.arange(2 * n + 1, dtype=np.float32) + np.float32(x0 - cx + 0.5)
     assey = np.arange(2 * n + 1, dtype=np.float32) + np.float32(y0 - cy + 0.5)
     livello = np.zeros((2 * n + 1, 2 * n + 1), np.uint8)
-    for i, dy in enumerate(assey):                      # riga per riga: poca RAM
+    scala_r = np.float32(mpp / c["passo"])
+    scala_t = np.float32(na / (2 * math.pi))
+    righe_per_blocco = 32                             # meno chiamate NumPy, RAM limitata
+    for inizio in range(0, len(assey), righe_per_blocco):
+        righe = slice(inizio, inizio + righe_per_blocco)
+        dy = assey[righe]
         # interpolazione bilineare tra i raggi e i punti vicini: niente scacchi
-        r = np.hypot(asse, dy) * np.float32(mpp / c["passo"])
+        r = np.hypot(asse, dy[:, None]) * scala_r
         dentro = r <= nr
-        r = r[dentro]
-        t = (np.arctan2(dy, asse[dentro]) * np.float32(na / (2 * math.pi))) % na
+        iy, ix = np.nonzero(dentro)
+        r = r[iy, ix]
+        t = (np.arctan2(dy[iy], asse[ix]) * scala_t) % na
         r0 = np.minimum(r.astype(np.int32), nr - 1)
         t0 = t.astype(np.int32)
         fr, ft = r - r0, t - t0
@@ -324,8 +330,8 @@ def copertura_sito(lat, lon, c):
         t1 = (t0 + 1) % na
         dbm = ((polare[t0, r0] * (1 - fr) + polare[t0, r0 + 1] * fr) * (1 - ft)
                + (polare[t1, r0] * (1 - fr) + polare[t1, r0 + 1] * fr) * ft)
-        livello[i, dentro] = np.where(dbm >= minimo,
-                                      np.clip(np.rint(dbm) + 200, 1, 255), 0)
+        blocco = livello[righe]
+        blocco[iy, ix] = np.where(dbm >= minimo, np.clip(np.rint(dbm) + 200, 1, 255), 0)
     return x0, y0, livello
 
 
@@ -374,6 +380,17 @@ def durata(secondi):
 
 
 def salva_tessere(dati, gx0, gy0, z, colori, cartella):
+    # La palette conserva gli stessi RGBA senza espandere i pixel a quattro canali.
+    # Se bastano 16 colori, rimappa i soli indici PNG per usare 4 bit per pixel.
+    palette, indici = np.unique(colori, axis=0, return_inverse=True)
+    bits = 8
+    if len(palette) <= 16:
+        bits = 4
+        indici = indici.reshape(-1).astype(np.uint8)
+    else:
+        palette = colori
+    rgb = palette[:, :3].tobytes()
+    alfa = palette[:, 3].tobytes()
     # niente cancellazione in blocco: si riscrive solo cio' che cambia
     create, scritte = set(), 0
     x0, y0 = gx0, gy0
@@ -390,8 +407,11 @@ def salva_tessere(dati, gx0, gy0, z, colori, cartella):
                 if blocco.any():
                     f = pathlib.Path(cartella, str(liv), str(tx), f"{ty}.png")
                     f.parent.mkdir(parents=True, exist_ok=True)
+                    pixel = indici[blocco] if bits == 4 else blocco
+                    immagine = Image.frombytes("P", (256, 256), pixel.tobytes())
+                    immagine.putpalette(rgb)
                     buf = io.BytesIO()
-                    Image.fromarray(colori[blocco]).save(buf, "PNG")
+                    immagine.save(buf, "PNG", bits=bits, transparency=alfa)
                     nuovo = buf.getvalue()
                     create.add(f)
                     if not f.exists() or f.read_bytes() != nuovo:
