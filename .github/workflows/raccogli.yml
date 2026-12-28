@@ -1,0 +1,32 @@
+name: Raccogli traffico
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 */4 * * *"    # ogni 4 ore
+
+permissions:
+  contents: write
+
+concurrency: raccogli-traffico
+
+jobs:
+  campione:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests
+      - run: python raccogli.py
+      - name: Salva il campione
+        run: |
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add -A traffico
+          git diff --cached --quiet && exit 0
+          git commit -qm "Campione traffico"
+          git pull -q --rebase
+          git push -q
