@@ -11,7 +11,7 @@
   py copertura_meshcore_itm.py --aggiorna          (riscarica i nodi)
   py copertura_meshcore_itm.py --help
 
-Guida completa: LEGGIMI.md
+Guida completa: README.md
 """
 import argparse, csv, ctypes, faulthandler, functools, gzip, hashlib, heapq, io, json, math, os, pathlib, re, sys, threading, time
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
@@ -64,6 +64,9 @@ CHIAVI_ITM = ("raggio", "zoom", "freq", "h_tx", "h_rx", "azimut", "passo", "prof
               "clima", "tempo", "luoghi", "situazioni")
 R_TERRA = 6371000
 SNAPSHOT = "https://livemapnew.meshcoreitalia.it/snapshot"
+LIVEMAP = "https://livemapnew.meshcoreitalia.it/"
+MESHCORE_TELEGRAM = "https://t.me/meshcoreitalia"
+MESHCORE_SITO = "https://www.meshcoreitalia.it/"
 ESRI = "https://server.arcgisonline.com/ArcGIS/rest/services/{}/MapServer/tile/{{z}}/{{y}}/{{x}}"
 
 
@@ -686,7 +689,10 @@ PANNELLO = """<div class="mc" id="mc">
  <label>Sfondo</label><select id="mc-sfondo"></select>
  <div class="riga" id="mc-leg-link"><label class="voce"><input type="checkbox" id="mc-dorsali" checked><i style="background:#dc2626;height:3px"></i>Dorsali</label>
   <label class="voce"><input type="checkbox" id="mc-locali" checked><i style="background:#059669;height:2px"></i>Locali</label></div>
- <div class="nota">Stima, non garanzia di copertura.<br>__N__ ripetitori &middot; <span id="mc-data"></span></div>
+ <div class="nota">Stima, non garanzia di copertura.<br>__N__ ripetitori &middot; <span id="mc-data"></span><br>
+  Fonte dati: <a href="https://livemapnew.meshcoreitalia.it/" target="_blank" rel="noopener">Livemap MeshCore Italia</a> (snapshot degli observer)<br>
+  Crediti: <a href="https://www.meshcoreitalia.it/" target="_blank" rel="noopener">Sito MeshCore Italia</a> &middot;
+  <a href="https://t.me/meshcoreitalia" target="_blank" rel="noopener">Telegram</a></div>
 </main></div>"""
 
 SCRIPT = """<script>
@@ -821,7 +827,7 @@ def salva_html(siti, c, gx0, gy0, gx1, gy1):
     osm = folium.TileLayer("OpenStreetMap", referrer_policy="strict-origin-when-cross-origin").add_to(m)
     coperture = [folium.TileLayer(
         tiles="copertura_tiles/" + cartella + "/{z}/{x}/{y}.png",
-        attr='ITM NTIA | Terrain Tiles AWS | <a href="https://www.meshcoreitalia.it/">MeshCore Italia</a>',
+        attr='ITM NTIA | Terrain Tiles AWS | <a href="https://www.meshcoreitalia.it/">MeshCore Italia</a> | <a href="https://github.com/tanghez/copertura-meshcore-backend">GitHub</a>',
         name=cartella, overlay=True, max_zoom=18, min_native_zoom=5, max_native_zoom=z).add_to(m)
         for cartella in ("segnale", "numero")]
 
