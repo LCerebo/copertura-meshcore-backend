@@ -49,6 +49,7 @@ CONFIG = dict(
     margine_confine=15.0,   # km di copertura mostrati oltre il confine
     max_collegamento=150.0,  # km: oltre, probabile errore di attribuzione (0 = mostra tutti)
     itm="itm.dll",
+    nascondi_deboli=0.5,   # frazione dei collegamenti meno usati da non mostrare (0 = tutti)
     aggiorna=True,     # True/False = riscarica i nodi a ogni avvio
 )
 # ===========================================================================
@@ -487,7 +488,12 @@ def carica_traffico(c, cartella=pathlib.Path("traffico")):
             out.append([round(a, 5), round(b, 5), round(d, 5), round(e, 5),
                         round(n / len(campioni), 1)])
     print(f"Collegamenti: {len(out)} da {len(campioni)} campioni")
-    return sorted(out, key=lambda x: x[4])    # i piu' usati disegnati per ultimi
+    out.sort(key=lambda x: x[4])    # i piu' usati disegnati per ultimi
+    if out and c["nascondi_deboli"] > 0:
+        soglia = np.quantile([x[4] for x in out], min(c["nascondi_deboli"], 1))
+        out = [x for x in out if x[4] >= soglia]
+        print(f"  mostrati {len(out)} collegamenti (almeno {soglia:.1f} passaggi)")
+    return out
 
 
 def pulisci_cache(nodes, c):
@@ -605,14 +611,13 @@ STILE = """<style>
 .mc main{padding:0 10px 10px}
 .mc.chiuso{width:auto}.mc.chiuso main{display:none}.mc.chiuso header{gap:14px}
 .mc label{display:block;margin:8px 0 3px;font-size:11px;font-weight:600;color:#6b7280;text-transform:uppercase}
-.mc input[type=search],.mc select{box-sizing:border-box;width:100%;padding:4px 8px;border:1px solid #d1d5db;
+.mc select{box-sizing:border-box;width:100%;padding:4px 8px;border:1px solid #d1d5db;
  border-radius:8px;background:#fff;color:#111827;font:inherit}
-.mc input[type=range]{width:100%;accent-color:#2563eb}
+.mc .op{font-size:11px;color:#6b7280}.mc input[type=range]{width:90px;height:12px;accent-color:#2563eb}
 .mc .seg{display:flex;background:#f3f4f6;border-radius:9px;padding:3px;gap:3px}
 .mc button{border:0;border-radius:7px;padding:5px 3px;background:transparent;color:inherit;font:inherit;cursor:pointer}
 .mc .seg button{flex:1}
 .mc .seg button.on{background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.15);font-weight:600}
-.mc .largo{width:100%;margin-top:8px;background:#2563eb;color:#fff}
 .mc .riga{display:flex;align-items:center;gap:6px;margin-top:6px}
 .mc .barra{height:8px;border-radius:4px;margin-top:10px}
 .mc .tacche{display:flex;justify-content:space-between;font-size:11px;color:#6b7280;margin-top:3px}
@@ -630,14 +635,11 @@ PANNELLO = """<div class="mc" id="mc">
  <div id="mc-leg0"><div class="barra" style="background:linear-gradient(90deg,__GRAD__)"></div>
   <div class="tacche"><span>__MIN__ dBm</span><span>__MED__</span><span>&ge; __MAX__</span></div></div>
  <div id="mc-leg1" class="tacche" style="margin-top:10px;display:none">__NUMERI__</div>
- <label>Opacit&agrave; copertura</label><input type="range" id="mc-op" min="0" max="100" value="100">
+ <div class="riga op"><span>Opacit&agrave;</span><input type="range" id="mc-op" min="0" max="100" value="100"></div>
  <label>Sfondo</label><select id="mc-sfondo"></select>
- <label>Cerca ripetitore</label><input type="search" id="mc-cerca" list="mc-nomi" placeholder="Nome...">
- <datalist id="mc-nomi"></datalist>
  <div class="riga" id="mc-riga-link"><input type="checkbox" id="mc-link" checked><span>Collegamenti</span></div>
- <div class="tacche" id="mc-leg-link"><span><i style="background:#38bdf8"></i>poco usati</span><span><i style="background:#f97316"></i>medi</span><span><i style="background:#dc2626"></i>autostrade</span></div>
+ <div class="tacche" id="mc-leg-link"><span><i style="background:#f97316"></i>secondari</span><span><i style="background:#dc2626"></i>principali</span></div>
  <div class="riga"><input type="checkbox" id="mc-rpt" checked><span>Mostra ripetitori</span></div>
- <button class="largo" id="mc-pos">La mia posizione</button>
  <div class="nota">Stima, non garanzia di copertura.<br>__N__ ripetitori &middot; <span id="mc-data"></span></div>
 </main></div>"""
 
@@ -678,11 +680,12 @@ window.addEventListener("load", function () {
 
   // collegamenti: spessore e colore crescono con il traffico (scala logaritmica)
   var link = __LINK__, rete = L.layerGroup(), telaLink = L.canvas();
-  var massimo = Math.log1p(link.length ? link[link.length - 1][4] : 1);
+  // principali = il 20% piu' trafficato tra quelli mostrati
+  var alta = link.length ? link[Math.floor(link.length * 0.8)][4] : 0;
   link.forEach(function (l) {
-    var t = Math.log1p(l[4]) / massimo;
-    L.polyline([[l[0], l[1]], [l[2], l[3]]], {renderer: telaLink, weight: 0.5 + 2 * t * t,
-        opacity: 0.25 + 0.55 * t, color: t > 0.66 ? "#dc2626" : t > 0.4 ? "#f97316" : "#38bdf8"})
+    var top = l[4] >= alta;
+    L.polyline([[l[0], l[1]], [l[2], l[3]]], {renderer: telaLink, weight: top ? 4 : 1,
+        opacity: top ? 0.95 : 0.45, color: top ? "#dc2626" : "#f97316"})
       .bindTooltip(l[4] + " passaggi medi in 6 ore", {sticky: true}).addTo(rete);
   });
   if (link.length) rete.addTo(mappa);
@@ -693,15 +696,13 @@ window.addEventListener("load", function () {
   };
 
   // ripetitori
-  var gruppo = L.layerGroup().addTo(mappa), perNome = {};
+  var gruppo = L.layerGroup().addTo(mappa);
   var punti = siti.map(function (s) {
     var testo = document.createElement("span");
     testo.textContent = s[0];
     var p = L.circleMarker([s[1], s[2]], {renderer: telaLink, color: "#fff", weight: 1,
                                           fillColor: "#111827", fillOpacity: 1})
              .bindTooltip(testo).addTo(gruppo);
-    perNome[s[0]] = p;
-    $("mc-nomi").appendChild(new Option(s[0]));
     return p;
   });
   function misura() {
@@ -713,26 +714,6 @@ window.addEventListener("load", function () {
   $("mc-rpt").onchange = function () {
     if (this.checked) gruppo.addTo(mappa); else mappa.removeLayer(gruppo);
   };
-  $("mc-cerca").onchange = function () {
-    var p = perNome[this.value];
-    if (!p) return;
-    $("mc-rpt").checked = true;
-    gruppo.addTo(mappa);
-    mappa.setView(p.getLatLng(), 12);
-    p.openTooltip();
-    if (window.innerWidth <= 600) apri(false);
-  };
-
-  // posizione dell'utente (serve https)
-  var io = null;
-  $("mc-pos").onclick = function () { mappa.locate({setView: true, maxZoom: 12}); };
-  mappa.on("locationfound", function (e) {
-    if (io) mappa.removeLayer(io);
-    io = L.circleMarker(e.latlng, {radius: 8, color: "#fff", weight: 3, fillColor: "#2563eb",
-                                   fillOpacity: 1}).addTo(mappa);
-  });
-  mappa.on("locationerror", function () { alert("Posizione non disponibile"); });
-
   // apri / chiudi
   function apri(si) {
     box.classList.toggle("chiuso", !si);
