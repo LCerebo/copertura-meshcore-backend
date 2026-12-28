@@ -47,9 +47,11 @@ CONFIG = dict(
     unisci=100.0,       # m: apparati piu' vicini di cosi' contano come un solo sito
     confine=True,       # True = limita la mappa all'Italia (False = tutto il bbox)
     margine_confine=15.0,   # km di copertura mostrati oltre il confine
-    max_collegamento=150.0,  # km: oltre, probabile errore di attribuzione (0 = mostra tutti)
+    max_collegamento=250.0,  # km: oltre, probabile errore di attribuzione (0 = mostra tutti)
     itm="itm.dll",
     nascondi_deboli=0.0,   # frazione dei collegamenti meno usati da non mostrare (0 = tutti)
+    dorsale_km=40.0,       # dorsale: lunga almeno cosi'...
+    dorsale_passaggi=9.0,  # ...e con almeno questi passaggi medi in 6 ore
     aggiorna=True,     # True/False = riscarica i nodi a ogni avvio
 )
 # ===========================================================================
@@ -603,6 +605,7 @@ def main():
 
 
 STILE = """<style>
+.leaflet-container .leaflet-control-attribution{font-size:9px;background:rgba(255,255,255,.5);color:#6b7280}
 .mc{position:fixed;top:12px;left:12px;z-index:1100;width:250px;max-height:calc(100% - 24px);overflow:auto;
  border-radius:14px;background:rgba(255,255,255,.95);color:#111827;font:12px system-ui,Segoe UI,sans-serif;
  box-shadow:0 4px 20px rgba(0,0,0,.18)}
@@ -632,9 +635,8 @@ STILE = """<style>
 PANNELLO = """<div class="mc" id="mc">
 <header id="mc-testa"><b>Copertura MeshCore</b><span id="mc-freccia">&#9650;</span></header>
 <main>
- <div class="seg" id="mc-vista"><button data-v="0" class="on">Segnale</button>
-  <button data-v="1">Numero</button><button data-v="-1">Nessuna</button>
-  <button id="mc-link" class="on">Link</button></div>
+ <div class="seg"><button id="mc-segnale" class="on">Segnale</button><button id="mc-numero">Numero</button>
+  <button id="mc-link" class="on">Link</button><button id="mc-rpt" class="on">RPT</button></div>
  <div id="mc-leg0"><div class="barra" style="background:linear-gradient(90deg,__GRAD__)"></div>
   <div class="tacche"><span>__MIN__ dBm</span><span>__MED__</span><span>&ge; __MAX__</span></div></div>
  <div id="mc-leg1" class="tacche" style="margin-top:10px;display:none">__NUMERI__</div>
@@ -642,7 +644,6 @@ PANNELLO = """<div class="mc" id="mc">
  <label>Sfondo</label><select id="mc-sfondo"></select>
  <div class="riga" id="mc-leg-link"><label class="voce"><input type="checkbox" id="mc-dorsali" checked><i style="background:#dc2626;height:3px"></i>Dorsali</label>
   <label class="voce"><input type="checkbox" id="mc-locali" checked><i style="background:#059669;height:2px"></i>Locali</label></div>
- <div class="riga"><input type="checkbox" id="mc-rpt" checked><span>Mostra ripetitori</span></div>
  <div class="nota">Stima, non garanzia di copertura.<br>__N__ ripetitori &middot; <span id="mc-data"></span></div>
 </main></div>"""
 
@@ -666,26 +667,25 @@ window.addEventListener("load", function () {
   $("mc-sfondo").onchange = function () { sfondo(this.value); };
   sfondo(scelta);
 
-  // copertura
-  var bottoni = $("mc-vista").querySelectorAll("button[data-v]");
-  function vista(v) {
-    strati.forEach(function (t, i) { if (i === v) t.addTo(mappa); else mappa.removeLayer(t); });
-    bottoni.forEach(function (b) { b.classList.toggle("on", Number(b.dataset.v) === v); });
-    $("mc-leg0").style.display = v === 0 ? "" : "none";
-    $("mc-leg1").style.display = v === 1 ? "" : "none";
-  }
-  bottoni.forEach(function (b) { b.onclick = function () { vista(Number(b.dataset.v)); }; });
-  vista(0);
+  // copertura: ogni pulsante accende o spegne il suo strato, anche insieme agli altri
+  [["mc-segnale", "mc-leg0"], ["mc-numero", "mc-leg1"]].forEach(function (v, i) {
+    var strato = strati[i].setZIndex(2 + i);
+    function aggiorna() {
+      var on = $(v[0]).classList.contains("on");
+      if (on) strato.addTo(mappa); else mappa.removeLayer(strato);
+      $(v[1]).style.display = on ? "" : "none";
+    }
+    $(v[0]).onclick = function () { this.classList.toggle("on"); aggiorna(); };
+    aggiorna();
+  });
   $("mc-op").oninput = function () {
     var v = this.value / 100;
     strati.forEach(function (t) { t.setOpacity(v); });
   };
 
-  // collegamenti: dorsali (molto usati, o lunghi e usati) e locali (tutti gli altri)
+  // collegamenti: dorsali (lunghi e molto usati) e locali (tutti gli altri)
   var link = __LINK__, telaLink = L.canvas();
   var dorsali = L.layerGroup(), locali = L.layerGroup(), linee = [];
-  var usi = link.map(function (l) { return l[4]; });    // gia' in ordine crescente
-  var alto = usi[Math.floor(usi.length * 0.85)], medio = usi[Math.floor(usi.length * 0.5)];
   function nome(lat, lon) {
     var trovato = "?", min = 300;    // metri
     siti.forEach(function (s) {
@@ -696,7 +696,7 @@ window.addEventListener("load", function () {
   }
   link.forEach(function (l) {
     var km = mappa.distance([l[0], l[1]], [l[2], l[3]]) / 1000;
-    var dorsale = l[4] >= alto || (km >= 50 && l[4] >= medio);
+    var dorsale = km >= __DKM__ && l[4] >= __DPASS__;
     var linea = L.polyline([[l[0], l[1]], [l[2], l[3]]], {renderer: telaLink,
         color: dorsale ? "#dc2626" : "#059669", opacity: dorsale ? 0.8 : 0.55});
     linea.bindTooltip(function () {
@@ -747,8 +747,8 @@ window.addEventListener("load", function () {
     if (!link.length) $("mc-leg-link").style.display = "none";
   };
   $("mc-dorsali").onchange = $("mc-locali").onchange = function () { collegamenti(); sopra(); };
-  $("mc-rpt").onchange = function () {
-    if (this.checked) gruppo.addTo(mappa); else mappa.removeLayer(gruppo);
+  $("mc-rpt").onclick = function () {
+    if (this.classList.toggle("on")) { gruppo.addTo(mappa); sopra(); } else mappa.removeLayer(gruppo);
   };
   // apri / chiudi
   function apri(si) {
@@ -776,7 +776,7 @@ def salva_html(siti, c, gx0, gy0, gx1, gy1):
     osm = folium.TileLayer("OpenStreetMap", referrer_policy="strict-origin-when-cross-origin").add_to(m)
     coperture = [folium.TileLayer(
         tiles="copertura_tiles/" + cartella + "/{z}/{x}/{y}.png",
-        attr="ITM NTIA | Terrain Tiles AWS | MeshCore Italia",
+        attr='ITM NTIA | Terrain Tiles AWS | <a href="https://www.meshcoreitalia.it/">MeshCore Italia</a>',
         name=cartella, overlay=True, max_zoom=18, min_native_zoom=5, max_native_zoom=z).add_to(m)
         for cartella in ("segnale", "numero")]
 
@@ -790,6 +790,7 @@ def salva_html(siti, c, gx0, gy0, gx1, gy1):
         "__N__": str(len(siti)), "__ORA__": str(int(time.time() * 1000)),
         "__MAPPA__": m.get_name(), "__STRATI__": ",".join(t.get_name() for t in coperture),
         "__LINK__": json.dumps(carica_traffico(c)),
+        "__DKM__": str(c["dorsale_km"]), "__DPASS__": str(c["dorsale_passaggi"]),
         "__S0__": sfondi[0].get_name(), "__S1__": sfondi[1].get_name(), "__S2__": sfondi[2].get_name(),
         "__OSM__": osm.get_name(), "__SITI__": dati,    # per ultimo: contiene testo esterno
     }
