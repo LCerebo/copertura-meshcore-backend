@@ -690,8 +690,9 @@ PANNELLO = """<div class="mc" id="mc">
  <div class="riga" id="mc-leg-link"><label class="voce"><input type="checkbox" id="mc-dorsali" checked><i style="background:#dc2626;height:3px"></i>Dorsali</label>
   <label class="voce"><input type="checkbox" id="mc-locali" checked><i style="background:#059669;height:2px"></i>Locali</label></div>
  <div class="nota">Stima, non garanzia di copertura.<br>__N__ ripetitori &middot; <span id="mc-data"></span><br>
-  Fonte dati: <a href="https://livemapnew.meshcoreitalia.it/" target="_blank" rel="noopener">Livemap MeshCore Italia</a> (snapshot degli observer)<br>
-  Crediti: <a href="https://www.meshcoreitalia.it/" target="_blank" rel="noopener">Sito MeshCore Italia</a> &middot;
+  Crediti: <a href="https://github.com/tanghez/copertura-meshcore-backend" target="_blank" rel="noopener">GitHub</a> &middot;
+  <a href="https://livemapnew.meshcoreitalia.it/" target="_blank" rel="noopener">Livemap MeshCore Italia</a> &middot;
+  <a href="https://www.meshcoreitalia.it/" target="_blank" rel="noopener">Sito MeshCore Italia</a> &middot;
   <a href="https://t.me/meshcoreitalia" target="_blank" rel="noopener">Telegram</a></div>
 </main></div>"""
 
