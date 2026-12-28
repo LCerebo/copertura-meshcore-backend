@@ -45,6 +45,8 @@ CONFIG = dict(
     giorni=7.0,         # scarta i nodi non visti da N giorni (0 = tieni tutti)
     escludi="433",      # regex sui nomi da scartare
     unisci=100.0,       # m: apparati piu' vicini di cosi' contano come un solo sito
+    confine=True,       # True = limita la mappa all'Italia (False = tutto il bbox)
+    margine_confine=15.0,   # km di copertura mostrati oltre il confine
     itm="itm.dll",
     aggiorna=True,     # True/False = riscarica i nodi a ogni avvio
 )
@@ -411,14 +413,60 @@ def argomenti():
     p.add_argument("--bbox", nargs=4, type=float, default=CONFIG["bbox"],
                    metavar=("LATMIN", "LONMIN", "LATMAX", "LONMAX"))
     for nome, val in CONFIG.items():
-        if nome not in ("nodi", "bbox", "aggiorna"):
+        if nome not in ("nodi", "bbox", "aggiorna", "confine"):
             p.add_argument("--" + nome.replace("_", "-"), type=type(val), default=val,
                            help=f"(default {val})")
     p.add_argument("--aggiorna", action=argparse.BooleanOptionalAction, default=CONFIG["aggiorna"],
                    help="riscarica i nodi (--no-aggiorna per non farlo)")
+    p.add_argument("--confine", action=argparse.BooleanOptionalAction, default=CONFIG["confine"],
+                   help="limita la mappa ai confini italiani")
     p.add_argument("--pulisci", action="store_true",
                    help="elimina dalla cache anche i calcoli fatti con parametri superati")
     return vars(p.parse_args())
+
+
+CONFINI = ("https://raw.githubusercontent.com/nvkelso/natural-earth-vector/"
+           "master/geojson/ne_10m_admin_0_countries.geojson")    # Natural Earth, pubblico dominio
+
+
+def carica_confini(percorso=pathlib.Path("confini.json")):
+    """Anelli (lon, lat) di Italia, San Marino e Vaticano; scaricati una sola volta."""
+    if not percorso.exists():
+        anelli = []
+        for f in json.loads(scarica(CONFINI))["features"]:
+            if f["properties"].get("ADM0_A3") in ("ITA", "SMR", "VAT"):
+                g = f["geometry"]
+                parti = g["coordinates"] if g["type"] == "MultiPolygon" else [g["coordinates"]]
+                anelli += [parte[0] for parte in parti]
+        if not anelli:
+            raise SystemExit("Confini non trovati nel file scaricato")
+        percorso.write_text(json.dumps(anelli))
+    return json.loads(percorso.read_text())
+
+
+def maschera(anelli, gx0, gy0, w, h, z, km, passo=8):
+    """Italia allargata di km, a risoluzione ridotta di 'passo' (poca memoria)."""
+    from PIL import ImageDraw
+    img = Image.new("L", (w // passo + 1, h // passo + 1), 0)
+    d = ImageDraw.Draw(img)
+    r = km * 1000 / m_per_px(42, z) / passo
+    for anello in anelli:
+        punti = []
+        for lon, lat in anello:
+            x, y = to_px(lat, lon, z)
+            punti.append(((x - gx0) / passo, (y - gy0) / passo))
+        d.polygon(punti, fill=1)
+        if r >= 1:
+            d.line(punti, fill=1, width=int(2 * r))
+            for x, y in punti:    # angoli arrotondati
+                d.ellipse([x - r, y - r, x + r, y + r], fill=1)
+    return np.asarray(img, dtype=np.uint8)
+
+
+def dentro(m, lat, lon, gx0, gy0, z, passo=8):
+    x, y = to_px(lat, lon, z)
+    i, j = int((y - gy0) // passo), int((x - gx0) // passo)
+    return 0 <= i < m.shape[0] and 0 <= j < m.shape[1] and bool(m[i, j])
 
 
 def pulisci_cache(nodes, c):
@@ -466,6 +514,16 @@ def main():
     nodes = [r for r in nodes if s - dlat <= r[1] <= n_ + dlat and w - dlon <= r[2] <= e + dlon]
     if not nodes:
         raise SystemExit("Nessun ripetitore trovato: controlla il file e --bbox")
+    if c["confine"]:
+        anelli = carica_confini()
+        z = c["zoom"]
+        # griglia piu' larga del bbox, per includere i ripetitori esterni
+        ax0, ay0 = map(int, to_px(n_ + dlat, w - dlon, z))
+        ax1, ay1 = map(int, to_px(s - dlat, e + dlon, z))
+        utili = maschera(anelli, ax0, ay0, ax1 - ax0, ay1 - ay0, z, c["margine_confine"] + c["raggio"])
+        nodes = [r for r in nodes if dentro(utili, r[1], r[2], ax0, ay0, z)]
+        if not nodes:
+            raise SystemExit("Nessun ripetitore in Italia nella zona scelta")
     siti = unisci_siti(nodes, c["unisci"])
     print(f"{len(nodes)} apparati, {len(siti)} siti")
 
@@ -499,12 +557,154 @@ def main():
     # se la fase finale si blocca, ogni 60 s scrive dove si trova
     faulthandler.dump_traceback_later(60, repeat=True)
     print("Calcolo finito, preparo le tessere...", flush=True)
+    visibili = siti
+    if c["confine"]:
+        print("Ritaglio sui confini...", flush=True)
+        h_, w_ = migliore.shape
+        m = maschera(anelli, gx0, gy0, w_, h_, z, c["margine_confine"])
+        for i in range(m.shape[0]):
+            riga = np.repeat(m[i], 8)[:w_]
+            migliore[i * 8:(i + 1) * 8] *= riga
+            numero[i * 8:(i + 1) * 8] *= riga
+        visibili = [x for x in siti if dentro(m, x[1], x[2], gx0, gy0, z)]
     salva_tessere(migliore, gx0, gy0, z, colori_segnale(c), "copertura_tiles/segnale")
     salva_tessere(numero, gx0, gy0, z, colori_numero(), "copertura_tiles/numero")
     print("Creo l'HTML...", flush=True)
-    salva_html(siti, c, gx0, gy0, gx1, gy1)
+    salva_html(visibili, c, gx0, gy0, gx1, gy1)
     faulthandler.cancel_dump_traceback_later()
     print(f"Creato copertura.html in {durata(time.monotonic() - inizio)}")
+
+
+STILE = """<style>
+.mc{position:fixed;top:12px;left:12px;z-index:1100;width:264px;max-height:calc(100% - 24px);overflow:auto;
+ border-radius:14px;background:rgba(255,255,255,.95);color:#111827;font:13px system-ui,Segoe UI,sans-serif;
+ box-shadow:0 4px 20px rgba(0,0,0,.18)}
+.mc header{display:flex;justify-content:space-between;align-items:center;padding:10px 12px;cursor:pointer}
+.mc header b{font-size:14px}
+.mc main{padding:0 12px 12px}
+.mc.chiuso{width:auto}.mc.chiuso main{display:none}.mc.chiuso header{gap:14px}
+.mc label{display:block;margin:12px 0 5px;font-size:11px;font-weight:600;color:#6b7280;text-transform:uppercase}
+.mc input[type=search],.mc select{box-sizing:border-box;width:100%;padding:7px 9px;border:1px solid #d1d5db;
+ border-radius:8px;background:#fff;color:#111827;font:inherit}
+.mc input[type=range]{width:100%;accent-color:#2563eb}
+.mc .seg{display:flex;background:#f3f4f6;border-radius:9px;padding:3px;gap:3px}
+.mc button{border:0;border-radius:7px;padding:7px;background:transparent;color:inherit;font:inherit;cursor:pointer}
+.mc .seg button{flex:1}
+.mc .seg button.on{background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.15);font-weight:600}
+.mc .largo{width:100%;margin-top:10px;background:#2563eb;color:#fff}
+.mc .riga{display:flex;align-items:center;gap:8px;margin-top:12px}
+.mc .barra{height:8px;border-radius:4px;margin-top:10px}
+.mc .tacche{display:flex;justify-content:space-between;font-size:11px;color:#6b7280;margin-top:3px}
+.mc .tacche i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:3px}
+.mc .nota{margin-top:12px;font-size:11px;color:#9ca3af}
+@media (max-width:600px){.mc{top:auto;bottom:44px;left:8px;right:8px;width:auto;max-height:60%}
+ .mc.chiuso{right:auto}}
+</style>"""
+
+PANNELLO = """<div class="mc" id="mc">
+<header id="mc-testa"><b>Copertura MeshCore</b><span id="mc-freccia">&#9650;</span></header>
+<main>
+ <div class="seg" id="mc-vista"><button data-v="0" class="on">Segnale</button>
+  <button data-v="1">N. ripetitori</button><button data-v="-1">Nessuna</button></div>
+ <div id="mc-leg0"><div class="barra" style="background:linear-gradient(90deg,__GRAD__)"></div>
+  <div class="tacche"><span>__MIN__ dBm</span><span>__MED__</span><span>&ge; __MAX__</span></div></div>
+ <div id="mc-leg1" class="tacche" style="margin-top:10px;display:none">__NUMERI__</div>
+ <label>Opacit&agrave; copertura</label><input type="range" id="mc-op" min="0" max="100" value="100">
+ <label>Sfondo</label><select id="mc-sfondo"></select>
+ <label>Cerca ripetitore</label><input type="search" id="mc-cerca" list="mc-nomi" placeholder="Nome...">
+ <datalist id="mc-nomi"></datalist>
+ <div class="riga"><input type="checkbox" id="mc-rpt" checked><span>Mostra ripetitori</span></div>
+ <button class="largo" id="mc-pos">La mia posizione</button>
+ <div class="nota">Stima, non garanzia di copertura.<br>__N__ ripetitori &middot; <span id="mc-data"></span></div>
+</main></div>"""
+
+SCRIPT = """<script>
+window.addEventListener("load", function () {
+  var mappa = __MAPPA__, strati = [__STRATI__], siti = __SITI__;
+  var sfondi = {"Chiara": __S0__, "Stradale": __S1__, "Rilievo": __S2__, "OpenStreetMap": __OSM__};
+  function $(id) { return document.getElementById(id); }
+  var box = $("mc");
+  L.DomEvent.disableClickPropagation(box);
+  L.DomEvent.disableScrollPropagation(box);
+  L.control.zoom({position: "topright"}).addTo(mappa);
+
+  // sfondo
+  var scelta = location.protocol === "https:" ? "OpenStreetMap" : "Chiara";
+  function sfondo(nome) {
+    Object.keys(sfondi).forEach(function (k) { mappa.removeLayer(sfondi[k]); });
+    sfondi[nome].addTo(mappa).bringToBack();
+  }
+  Object.keys(sfondi).forEach(function (k) { $("mc-sfondo").add(new Option(k, k, false, k === scelta)); });
+  $("mc-sfondo").onchange = function () { sfondo(this.value); };
+  sfondo(scelta);
+
+  // copertura
+  var bottoni = $("mc-vista").querySelectorAll("button");
+  function vista(v) {
+    strati.forEach(function (t, i) { if (i === v) t.addTo(mappa); else mappa.removeLayer(t); });
+    bottoni.forEach(function (b) { b.classList.toggle("on", Number(b.dataset.v) === v); });
+    $("mc-leg0").style.display = v === 0 ? "" : "none";
+    $("mc-leg1").style.display = v === 1 ? "" : "none";
+  }
+  bottoni.forEach(function (b) { b.onclick = function () { vista(Number(b.dataset.v)); }; });
+  vista(0);
+  $("mc-op").oninput = function () {
+    var v = this.value / 100;
+    strati.forEach(function (t) { t.setOpacity(v); });
+  };
+
+  // ripetitori
+  var gruppo = L.layerGroup().addTo(mappa), tela = L.canvas(), perNome = {};
+  var punti = siti.map(function (s) {
+    var testo = document.createElement("span");
+    testo.textContent = s[0];
+    var p = L.circleMarker([s[1], s[2]], {renderer: tela, color: "#fff", weight: 1,
+                                          fillColor: "#111827", fillOpacity: 1})
+             .bindTooltip(testo).addTo(gruppo);
+    perNome[s[0]] = p;
+    $("mc-nomi").appendChild(new Option(s[0]));
+    return p;
+  });
+  function misura() {
+    var r = Math.max(2, Math.min(7, mappa.getZoom() - 5));
+    punti.forEach(function (p) { p.setRadius(r); });
+  }
+  mappa.on("zoomend", misura);
+  misura();
+  $("mc-rpt").onchange = function () {
+    if (this.checked) gruppo.addTo(mappa); else mappa.removeLayer(gruppo);
+  };
+  $("mc-cerca").onchange = function () {
+    var p = perNome[this.value];
+    if (!p) return;
+    $("mc-rpt").checked = true;
+    gruppo.addTo(mappa);
+    mappa.setView(p.getLatLng(), 12);
+    p.openTooltip();
+    if (window.innerWidth <= 600) apri(false);
+  };
+
+  // posizione dell'utente (serve https)
+  var io = null;
+  $("mc-pos").onclick = function () { mappa.locate({setView: true, maxZoom: 12}); };
+  mappa.on("locationfound", function (e) {
+    if (io) mappa.removeLayer(io);
+    io = L.circleMarker(e.latlng, {radius: 8, color: "#fff", weight: 3, fillColor: "#2563eb",
+                                   fillOpacity: 1}).addTo(mappa);
+  });
+  mappa.on("locationerror", function () { alert("Posizione non disponibile"); });
+
+  // apri / chiudi
+  function apri(si) {
+    box.classList.toggle("chiuso", !si);
+    $("mc-freccia").innerHTML = si ? "&#9650;" : "&#9660;";
+  }
+  $("mc-testa").onclick = function () { apri(box.classList.contains("chiuso")); };
+  apri(window.innerWidth > 600);
+  $("mc-data").textContent = "aggiornata il " + new Date(__ORA__).toLocaleString("it-IT",
+    {timeZone: "Europe/Rome", dateStyle: "short", timeStyle: "short"});
+});
+</script>"""
 
 
 def salva_html(siti, c, gx0, gy0, gx1, gy1):
@@ -512,97 +712,36 @@ def salva_html(siti, c, gx0, gy0, gx1, gy1):
     z = c["zoom"]
     north, west = to_ll(gx0, gy0, z)
     south, east = to_ll(gx1, gy1, z)
-    m = folium.Map(tiles=None)
-    for nome, servizio, attivo in (("Stradale", "World_Street_Map", True),
-                                   ("Rilievo", "World_Topo_Map", False)):
-        folium.TileLayer(tiles=ESRI.format(servizio), attr="Tiles &copy; Esri",
-                         name=nome, show=attivo).add_to(m)
-    osm = folium.TileLayer("OpenStreetMap", name="OpenStreetMap (solo online)", show=False,
-                           referrer_policy="strict-origin-when-cross-origin").add_to(m)
-    coperture = []
-    for cartella, nome, attivo in (("segnale", "Segnale migliore", True),
-                                   ("numero", "Numero di ripetitori", False)):
-        coperture.append(folium.TileLayer(
-            tiles="copertura_tiles/" + cartella + "/{z}/{x}/{y}.png",
-            attr="Stima ITM (NTIA) - terreno: Terrain Tiles (AWS) - nodi: MeshCore Italia",
-            name=nome, overlay=True, show=attivo, max_zoom=18,
-            min_native_zoom=5, max_native_zoom=z).add_to(m))
-    layer = folium.FeatureGroup(name="Ripetitori").add_to(m)
-    for nome, lat, lon, _, _ in siti:
-        folium.CircleMarker(
-            [lat, lon], radius=4, color="#ffffff", weight=1.5, fill=True,
-            fill_color="#10b981", fill_opacity=1,
-            tooltip=folium.Tooltip(nome.replace("<", "&lt;"))).add_to(layer)
-    folium.LayerControl(collapsed=True).add_to(m)
+    m = folium.Map(tiles=None, zoom_control=False)
+    sfondi = [folium.TileLayer(tiles=ESRI.format(servizio), attr="Tiles &copy; Esri", name=nome,
+                               max_zoom=18, max_native_zoom=16).add_to(m)
+              for nome, servizio in (("Chiara", "Canvas/World_Light_Gray_Base"),
+                                     ("Stradale", "World_Street_Map"), ("Rilievo", "World_Topo_Map"))]
+    osm = folium.TileLayer("OpenStreetMap", referrer_policy="strict-origin-when-cross-origin").add_to(m)
+    coperture = [folium.TileLayer(
+        tiles="copertura_tiles/" + cartella + "/{z}/{x}/{y}.png",
+        attr="ITM NTIA | Terrain Tiles AWS | MeshCore Italia",
+        name=cartella, overlay=True, max_zoom=18, min_native_zoom=5, max_native_zoom=z).add_to(m)
+        for cartella in ("segnale", "numero")]
 
-    gradiente = ",".join("#%02x%02x%02x %.0f%%" % (*col, x * 100) for col, x in zip(SCALA, POSIZIONI))
-    medio = (c["scala_min"] + c["scala_max"]) / 2
-    numeri = "".join(
-        f'<span class="mc-n"><i style="background:{col}"></i>{t}</span>' for col, t in
-        (("#9ecae1", "1"), ("#6baed6", "2"), ("#3182bd", "3-4"), ("#08519c", "5-9"), ("#54278f", "10+")))
-    stile = """<style>
-.mc-box{position:fixed;left:12px;bottom:24px;z-index:9999;width:230px;padding:12px 14px;border-radius:12px;
- background:rgba(17,24,39,.9);color:#f3f4f6;font:12px system-ui,Segoe UI,sans-serif;
- box-shadow:0 6px 24px rgba(0,0,0,.35)}
-.mc-box h4{margin:0 0 8px;font-size:13px;font-weight:600}
-.mc-bar{height:10px;border-radius:5px}
-.mc-tick{display:flex;justify-content:space-between;margin:4px 0 10px;color:#cbd5e1}
-.mc-num{display:flex;justify-content:space-between;margin-bottom:10px}
-.mc-n{display:flex;align-items:center;gap:4px}
-.mc-n i{width:10px;height:10px;border-radius:50%;display:inline-block}
-.mc-data{margin-top:8px;font-size:11px;color:#94a3b8}
-.mc-box input{width:100%;accent-color:#10b981}
-.leaflet-control-layers,.leaflet-tooltip{border-radius:10px!important;font:12px system-ui,Segoe UI,sans-serif}
-.mc-btn{position:fixed;right:12px;bottom:36px;z-index:10000;border:0;border-radius:20px;padding:10px 16px;
- background:rgba(17,24,39,.9);color:#f3f4f6;font:13px system-ui,Segoe UI,sans-serif;cursor:pointer}
-.mc-pulito .mc-box,.mc-pulito .leaflet-control-layers,.mc-pulito .leaflet-control-zoom{display:none}
-@media (max-width:600px){.mc-box{width:180px;left:8px;padding:8px 10px;font-size:11px}}
-</style>"""
-    legenda = (
-        '<div class="mc-box" id="mc-box"><h4>Segnale stimato (dBm)</h4>'
-        f'<div class="mc-bar" style="background:linear-gradient(90deg,{gradiente})"></div>'
-        f'<div class="mc-tick"><span>{c["scala_min"]:.0f}</span><span>{medio:.0f}</span>'
-        f'<span>&ge; {c["scala_max"]:.0f}</span></div>'
-        f'<h4>Numero di ripetitori</h4><div class="mc-num">{numeri}</div>'
-        'Opacit&agrave; copertura<input type="range" id="mc-op" min="0" max="100" value="100">'
-        f'<div class="mc-data">{len(siti)} ripetitori - aggiornata il '
-        f'<span id="mc-data" data-t="{int(time.time() * 1000)}"></span></div></div>'
-        '<button class="mc-btn" id="mc-btn">Nascondi pannelli</button>')
-    mappa, gruppo, sfondo_osm = m.get_name(), layer.get_name(), osm.get_name()
-    strati = ",".join(t.get_name() for t in coperture)
-    script = f"""<script>
-window.addEventListener("load", function () {{
-  if (location.protocol === "https:") {{    // sito pubblicato: parte con OSM
-    {mappa}.eachLayer(function (t) {{
-      if (t._url && t._url.indexOf("arcgisonline") > -1) {mappa}.removeLayer(t);
-    }});
-    {sfondo_osm}.addTo({mappa});
-  }}
-  var box = document.getElementById("mc-box");
-  L.DomEvent.disableClickPropagation(box);
-  document.getElementById("mc-op").addEventListener("input", function () {{
-    var v = this.value / 100;
-    [{strati}].forEach(function (t) {{ t.setOpacity(v); }});
-  }});
-  var btn = document.getElementById("mc-btn");
-  L.DomEvent.disableClickPropagation(btn);
-  btn.addEventListener("click", function () {{
-    var pulito = document.body.classList.toggle("mc-pulito");
-    btn.textContent = pulito ? "Mostra pannelli" : "Nascondi pannelli";
-  }});
-  var d = document.getElementById("mc-data");    // ora italiana
-  d.textContent = new Date(Number(d.dataset.t)).toLocaleString("it-IT",
-    {{ timeZone: "Europe/Rome", dateStyle: "short", timeStyle: "short" }});
-  function punti() {{    // puntini piccoli da lontano, grandi da vicino
-    var r = Math.max(2, Math.min(7, {mappa}.getZoom() - 5));
-    {gruppo}.eachLayer(function (p) {{ p.setRadius(r); p.setStyle({{weight: r < 4 ? 0.8 : 1.5}}); }});
-  }}
-  {mappa}.on("zoomend", punti);
-  punti();
-}});
-</script>"""
-    m.get_root().header.add_child(folium.Element(stile))
-    m.get_root().html.add_child(folium.Element(legenda + script))
+    dati = json.dumps([[n, round(la, 5), round(lo, 5)] for n, la, lo, _, _ in siti]).replace("<", "\\u003c")
+    valori = {
+        "__GRAD__": ",".join("#%02x%02x%02x %.0f%%" % (*col, x * 100) for col, x in zip(SCALA, POSIZIONI)),
+        "__MIN__": f'{c["scala_min"]:.0f}', "__MAX__": f'{c["scala_max"]:.0f}',
+        "__MED__": f'{(c["scala_min"] + c["scala_max"]) / 2:.0f}',
+        "__NUMERI__": "".join(f'<span><i style="background:{col}"></i>{t}</span>' for col, t in (
+            ("#9ecae1", "1"), ("#6baed6", "2"), ("#3182bd", "3-4"), ("#08519c", "5-9"), ("#54278f", "10+"))),
+        "__N__": str(len(siti)), "__ORA__": str(int(time.time() * 1000)),
+        "__MAPPA__": m.get_name(), "__STRATI__": ",".join(t.get_name() for t in coperture),
+        "__S0__": sfondi[0].get_name(), "__S1__": sfondi[1].get_name(), "__S2__": sfondi[2].get_name(),
+        "__OSM__": osm.get_name(), "__SITI__": dati,    # per ultimo: contiene testo esterno
+    }
+    html = PANNELLO + SCRIPT
+    for chiave, valore in valori.items():
+        html = html.replace(chiave, valore)
+    m.get_root().header.add_child(folium.Element(
+        '<meta name="viewport" content="width=device-width, initial-scale=1">' + STILE))
+    m.get_root().html.add_child(folium.Element(html))
     m.fit_bounds([[south, west], [north, east]])
     m.save("copertura.html")
 
