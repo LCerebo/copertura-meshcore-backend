@@ -13,8 +13,8 @@
 
 Guida completa: README.md
 """
-import argparse, csv, ctypes, faulthandler, functools, gzip, hashlib, heapq, io, json, math, os, pathlib, re, sys, threading, time
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
+import argparse, csv, ctypes, faulthandler, functools, gzip, hashlib, heapq, io, itertools, json, math, os, pathlib, re, sys, threading, time
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, as_completed, wait
 import numpy as np
 import requests
 from PIL import Image
@@ -310,41 +310,66 @@ def copertura_sito(lat, lon, c):
     # da coordinate polari ai pixel della mappa
     asse = np.arange(2 * n + 1, dtype=np.float32) + np.float32(x0 - cx + 0.5)
     assey = np.arange(2 * n + 1, dtype=np.float32) + np.float32(y0 - cy + 0.5)
-    livello = np.zeros((2 * n + 1, 2 * n + 1), np.uint8)
     scala_r = np.float32(mpp / c["passo"])
     scala_t = np.float32(na / (2 * math.pi))
+
+    # l'interpolazione non supera mai il piu' forte dei 4 vicini: se sono tutti sotto
+    # la soglia il pixel e' vuoto e si salta (0.01 dB di margine per gli arrotondamenti)
+    forte = polare >= minimo - 0.01
+    forte = forte[:, :-1] | forte[:, 1:]
+    utile = forte | np.roll(forte, -1, axis=0)
+    anelli = np.flatnonzero(utile.any(axis=0))
+    if not len(anelli):
+        return x0, y0, np.zeros((1, 1), np.uint8)
+    # ritaglia il riquadro alla distanza massima raggiunta
+    lato = (anelli[-1] + 1) / scala_r + 1
+    ix, iy = np.flatnonzero(np.abs(asse) <= lato), np.flatnonzero(np.abs(assey) <= lato)
+    x0, y0, asse, assey = x0 + int(ix[0]), y0 + int(iy[0]), asse[ix], assey[iy]
+
+    livello = np.zeros((len(assey), len(asse)), np.uint8)
+    polare, utile = polare.ravel(), utile.ravel()     # indici piatti: accesso piu' veloce
     righe_per_blocco = 32                             # meno chiamate NumPy, RAM limitata
     for inizio in range(0, len(assey), righe_per_blocco):
         righe = slice(inizio, inizio + righe_per_blocco)
         dy = assey[righe]
-        # interpolazione bilineare tra i raggi e i punti vicini: niente scacchi
-        r = np.hypot(asse, dy[:, None]) * scala_r
-        dentro = r <= nr
-        iy, ix = np.nonzero(dentro)
-        r = r[iy, ix]
-        t = (np.arctan2(dy[iy], asse[ix]) * scala_t) % na
+        r = (np.hypot(asse, dy[:, None]) * scala_r).ravel()
+        k = np.flatnonzero(r <= nr)
+        r = r[k]
+        t = np.arctan2(dy[k // len(asse)], asse[k % len(asse)]) * scala_t
+        t += (t < 0) * np.float32(na)
         r0 = np.minimum(r.astype(np.int32), nr - 1)
         t0 = t.astype(np.int32)
-        fr, ft = r - r0, t - t0
+        ft = t - t0
         t0 %= na
-        t1 = (t0 + 1) % na
-        dbm = ((polare[t0, r0] * (1 - fr) + polare[t0, r0 + 1] * fr) * (1 - ft)
-               + (polare[t1, r0] * (1 - fr) + polare[t1, r0 + 1] * fr) * ft)
-        blocco = livello[righe]
-        blocco[iy, ix] = np.where(dbm >= minimo, np.clip(np.rint(dbm) + 200, 1, 255), 0)
+        s = np.flatnonzero(utile[t0 * nr + r0])
+        k, r, r0, t0, ft = k[s], r[s], r0[s], t0[s], ft[s]
+        # interpolazione bilineare tra i raggi e i punti vicini: niente scacchi
+        fr = r - r0
+        a = t0 * (nr + 1) + r0
+        b = (t0 + 1) % na * (nr + 1) + r0
+        dbm = ((polare[a] * (1 - fr) + polare[a + 1] * fr) * (1 - ft)
+               + (polare[b] * (1 - fr) + polare[b + 1] * fr) * ft)
+        blocco = livello[righe].reshape(-1)           # vista, non copia
+        blocco[k] = np.where(dbm >= minimo, np.clip(np.rint(dbm) + 200, 1, 255), 0)
     return x0, y0, livello
 
 
 def calcola(siti, c):
-    args = [(s[1], s[2], c) for s in siti]
+    """Genera (sito, copertura) appena pronti: l'ordine non conta per massimo e conteggio."""
     if c["processi"] <= 1:
-        for a in args:
-            yield copertura_sito(*a)
+        for s in siti:
+            yield s, copertura_sito(s[1], s[2], c)
         return
+    coda = iter(siti)
     with ProcessPoolExecutor(c["processi"]) as pool:
-        passo = c["processi"] * 2
-        for i in range(0, len(args), passo):
-            yield from pool.map(copertura_sito, *zip(*args[i:i + passo]))
+        attivi = {pool.submit(copertura_sito, s[1], s[2], c): s
+                  for s in itertools.islice(coda, c["processi"] * 3)}
+        while attivi:
+            for lavoro in wait(attivi, return_when=FIRST_COMPLETED).done:
+                sito = attivi.pop(lavoro)
+                for s in itertools.islice(coda, 1):    # un lavoro finito, uno nuovo
+                    attivi[pool.submit(copertura_sito, s[1], s[2], c)] = s
+                yield sito, lavoro.result()
 
 
 # palette "plasma" (matplotlib), la stessa indicata dal Meshtastic Site Planner
@@ -379,7 +404,7 @@ def durata(secondi):
     return f"{h}h {m:02d}m" if h else f"{m}m {s:02d}s"
 
 
-def salva_tessere(dati, gx0, gy0, z, colori, cartella):
+def salva_tessere(dati, gx0, gy0, z, colori, cartella, processi):
     # La palette conserva gli stessi RGBA senza espandere i pixel a quattro canali.
     # Se bastano 16 colori, rimappa i soli indici PNG per usare 4 bit per pixel.
     palette, indici = np.unique(colori, axis=0, return_inverse=True)
@@ -391,36 +416,46 @@ def salva_tessere(dati, gx0, gy0, z, colori, cartella):
         palette = colori
     rgb = palette[:, :3].tobytes()
     alfa = palette[:, 3].tobytes()
+
+    def salva(f, pezzo, riga, colonna):
+        """Scrive una tessera solo se e' cambiata; True se l'ha scritta."""
+        blocco = np.zeros((256, 256), np.uint8)
+        blocco[riga:riga + pezzo.shape[0], colonna:colonna + pezzo.shape[1]] = pezzo
+        pixel = indici[blocco] if bits == 4 else blocco
+        immagine = Image.frombytes("P", (256, 256), pixel.tobytes())
+        immagine.putpalette(rgb)
+        buf = io.BytesIO()
+        immagine.save(buf, "PNG", bits=bits, transparency=alfa)
+        nuovo = buf.getvalue()
+        if f.exists() and f.read_bytes() == nuovo:
+            return False
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(nuovo)
+        return True
+
     # niente cancellazione in blocco: si riscrive solo cio' che cambia
-    create, scritte = set(), 0
+    create = {}
     x0, y0 = gx0, gy0
-    for liv in range(z, 4, -1):
-        print(f"{cartella}: zoom {liv}", flush=True)
-        h, w = dati.shape
-        for ty in range(y0 // 256, (y0 + h - 1) // 256 + 1):
-            for tx in range(x0 // 256, (x0 + w - 1) // 256 + 1):
-                ox, oy = tx * 256 - x0, ty * 256 - y0
-                xa, xb = max(ox, 0), min(ox + 256, w)
-                ya, yb = max(oy, 0), min(oy + 256, h)
-                blocco = np.zeros((256, 256), np.uint8)
-                blocco[ya - oy:yb - oy, xa - ox:xb - ox] = dati[ya:yb, xa:xb]
-                if blocco.any():
-                    f = pathlib.Path(cartella, str(liv), str(tx), f"{ty}.png")
-                    f.parent.mkdir(parents=True, exist_ok=True)
-                    pixel = indici[blocco] if bits == 4 else blocco
-                    immagine = Image.frombytes("P", (256, 256), pixel.tobytes())
-                    immagine.putpalette(rgb)
-                    buf = io.BytesIO()
-                    immagine.save(buf, "PNG", bits=bits, transparency=alfa)
-                    nuovo = buf.getvalue()
-                    create.add(f)
-                    if not f.exists() or f.read_bytes() != nuovo:
-                        f.write_bytes(nuovo)
-                        scritte += 1
-        # dimezza per il livello successivo, allineato alla griglia
-        dati = np.pad(dati, ((y0 % 2, (y0 + h) % 2), (x0 % 2, (x0 + w) % 2)))
-        dati = dati.reshape(dati.shape[0] // 2, 2, dati.shape[1] // 2, 2).max(axis=(1, 3))
-        x0, y0 = x0 // 2, y0 // 2
+    with ThreadPoolExecutor(max(processi, 1)) as pool:    # la compressione PNG libera il GIL
+        for liv in range(z, 4, -1):
+            print(f"{cartella}: zoom {liv}", flush=True)
+            h, w = dati.shape
+            for ty in range(y0 // 256, (y0 + h - 1) // 256 + 1):
+                for tx in range(x0 // 256, (x0 + w - 1) // 256 + 1):
+                    ox, oy = tx * 256 - x0, ty * 256 - y0
+                    xa, xb = max(ox, 0), min(ox + 256, w)
+                    ya, yb = max(oy, 0), min(oy + 256, h)
+                    pezzo = dati[ya:yb, xa:xb]
+                    if pezzo.any():
+                        f = pathlib.Path(cartella, str(liv), str(tx), f"{ty}.png")
+                        create[f] = pool.submit(salva, f, pezzo, ya - oy, xa - ox)
+            # dimezza per il livello successivo, allineato alla griglia
+            dati = np.pad(dati, ((y0 % 2, (y0 + h) % 2), (x0 % 2, (x0 + w) % 2)))
+            alto, basso = dati[::2], dati[1::2]
+            dati = np.maximum(np.maximum(alto[:, ::2], alto[:, 1::2]),
+                              np.maximum(basso[:, ::2], basso[:, 1::2]))
+            x0, y0 = x0 // 2, y0 // 2
+        scritte = sum(lavoro.result() for lavoro in create.values())
     vecchie = [f for f in pathlib.Path(cartella).glob("*/*/*.png") if f not in create]
     print(f"{cartella}: {scritte} tessere scritte, {len(vecchie)} vecchie da eliminare", flush=True)
     bloccate = 0
@@ -636,7 +671,7 @@ def main():
         precarica(nuovi, z, c["raggio"] * 1000)
     print(f"Calcolo ITM su {c['processi']} processi", flush=True)
     inizio = time.monotonic()
-    for i, (sito, (x0, y0, m)) in enumerate(zip(siti, calcola(siti, c)), 1):
+    for i, (sito, (x0, y0, m)) in enumerate(calcola(siti, c), 1):
         resto = (time.monotonic() - inizio) / i * (len(siti) - i)
         stima = f" - restano circa {durata(resto)}" if i >= min(c["processi"] * 2, len(siti)) else ""
         print(f"[{i}/{len(siti)}] {sito[0]}{stima}", flush=True)
@@ -661,8 +696,8 @@ def main():
             migliore[i * 8:(i + 1) * 8] *= riga
             numero[i * 8:(i + 1) * 8] *= riga
         visibili = [x for x in siti if dentro(m, x[1], x[2], gx0, gy0, z)]
-    salva_tessere(migliore, gx0, gy0, z, colori_segnale(c), "copertura_tiles/segnale")
-    salva_tessere(numero, gx0, gy0, z, colori_numero(), "copertura_tiles/numero")
+    salva_tessere(migliore, gx0, gy0, z, colori_segnale(c), "copertura_tiles/segnale", c["processi"])
+    salva_tessere(numero, gx0, gy0, z, colori_numero(), "copertura_tiles/numero", c["processi"])
     print("Creo l'HTML...", flush=True)
     salva_html(visibili, c, gx0, gy0, gx1, gy1)
     faulthandler.cancel_dump_traceback_later()

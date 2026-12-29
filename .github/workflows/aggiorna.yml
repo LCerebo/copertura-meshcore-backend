@@ -24,7 +24,20 @@ jobs:
       - name: Librerie
         run: pip install numpy pillow requests folium
 
+      - name: Versione del runner
+        id: runner
+        run: echo "os=$ImageOS" >> "$GITHUB_OUTPUT"
+
+      - name: Recupera ITM gia' compilata
+        id: itm
+        uses: actions/cache@v4
+        with:
+          path: libitm.so
+          # si ricompila se cambia questo file (versione, opzioni) o il sistema del runner
+          key: itm-${{ steps.runner.outputs.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/aggiorna.yml') }}
+
       - name: Compila ITM
+        if: steps.itm.outputs.cache-hit != 'true'
         run: |
           git clone -q https://github.com/NTIA/itm.git /tmp/itm
           cd /tmp/itm
