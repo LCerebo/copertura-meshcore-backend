@@ -3,7 +3,7 @@ name: Aggiorna mappa
 on:
   workflow_dispatch:          # pulsante "Run workflow"
   schedule:
-    - cron: "0 2 * * 1"       # ogni lunedi' alle 02:00 UTC
+    - cron: "0 2 * * *"       # ogni giorno alle 02:00 UTC
 
 permissions:
   contents: write
