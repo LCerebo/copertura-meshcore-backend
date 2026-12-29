@@ -2,3 +2,7 @@ nodi.json
 dem_cache/
 copertura_tiles/
 copertura.html
+confini.json
+cache_sim/
+simulazione*.html
+__pycache__/

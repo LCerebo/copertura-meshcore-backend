@@ -82,6 +82,35 @@ Con uno snapshot di almeno 100 nodi, il programma elimina dalla cache i
 ripetitori assenti; `--pulisci` rimuove anche i calcoli con parametri
 superati. Per ricalcolare tutto da zero, elimina `cache_rpt/`.
 
+## Simulare un nuovo ripetitore
+
+`simula.py` stima, in locale, che cosa aggiungerebbe un ripetitore in una
+posizione scelta, confrontando più altezze d'antenna:
+
+```bash
+python3 simula.py "45.54552367651256, 10.279795590132283" --altezze 2 5 10 20 --nome "Colle" --itm ./libitm.so
+```
+
+Le coordinate sono nel formato di Google Maps: clic destro sul punto, clic
+sulle coordinate per copiarle e incollale tra virgolette subito dopo `simula.py`.
+
+Per ogni altezza (in metri da terra) riporta la superficie coperta, quella
+**nuova** rispetto alla rete attuale e i ripetitori raggiungibili, distinguendo
+i collegamenti al limite (meno di 10 dB sopra la soglia). Crea
+`simulazione.html`, una mappa in cui passare da un'altezza all'altra.
+
+`--ptx` e `--g-tx` valgono solo per il nuovo ripetitore; gli altri parametri
+sono quelli di `CONFIG`. `--aggiorna` riscarica i nodi, `--uscita` cambia il
+nome del file. La prima esecuzione calcola la copertura di tutta la rete, le
+successive la riusano finché non cambiano nodi o parametri. I calcoli restano
+in `cache_sim/`, che si può eliminare, e non modificano `cache_rpt/`.
+
+Le superfici contano solo la terra in Italia. I ripetitori esistenti sono
+considerati tutti all'altezza predefinita (`h_tx`), perché quella reale non è
+nota: se sono più alti, la copertura nuova è sovrastimata. I ripetitori
+raggiungibili sono invece una stima prudente: tra i collegamenti osservati più
+usati, il modello ne prevede circa la metà.
+
 ## Dati, crediti e output
 
 I dati di ripetitori e collegamenti osservati provengono dagli observer che
