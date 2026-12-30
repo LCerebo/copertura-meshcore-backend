@@ -578,11 +578,22 @@ def carica_traffico(c, cartella=pathlib.Path("traffico")):
             for a, b, d, e, n in json.load(fin):
                 somma[a, b, d, e] = somma.get((a, b, d, e), 0) + n
     s, w, nord, est = c["bbox"]
+    italia = None
+    if c["confine"]:    # stessa maschera usata per mostrare i ripetitori
+        z = c["zoom"]
+        gx0, gy0 = map(int, to_px(nord, w, z))
+        gx1, gy1 = map(int, to_px(s, est, z))
+        italia = maschera(carica_confini(), gx0, gy0, gx1 - gx0, gy1 - gy0, z, c["margine_confine"])
     out = []
     for (a, b, d, e), n in somma.items():
         if c["max_collegamento"] and dist_m(a, b, d, e) > c["max_collegamento"] * 1000:
             continue
-        if any(s <= la <= nord and w <= lo <= est for la, lo in ((a, b), (d, e))):
+        estremi = ((a, b), (d, e))
+        if italia is None:
+            visibile = any(s <= la <= nord and w <= lo <= est for la, lo in estremi)
+        else:    # entrambi gli estremi entro il confine (piu' il margine)
+            visibile = all(dentro(italia, la, lo, gx0, gy0, z) for la, lo in estremi)
+        if visibile:
             out.append([round(a, 5), round(b, 5), round(d, 5), round(e, 5),
                         round(n / len(campioni), 1)])
     print(f"Collegamenti: {len(out)} da {len(campioni)} campioni")
