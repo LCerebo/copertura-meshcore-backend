@@ -615,10 +615,8 @@ def pulisci_cache(nodes, c):
         print(f"Cache: eliminati {len(vecchi)} file non piu' utili")
 
 
-def main():
-    c = argomenti()
-    # la scala dei colori (e la legenda) non parte mai sotto la sensibilita'
-    c["scala_min"] = max(c["scala_min"], c["sens"])
+def aggiorna_nodi(c):
+    """Scarica lo snapshot, se richiesto o se manca."""
     path = pathlib.Path(c["nodi"])
     if c["aggiorna"] or not path.exists():
         try:
@@ -629,8 +627,9 @@ def main():
         except (requests.RequestException, ValueError) as e:
             print(f"Aggiornamento non riuscito: {e}")
 
-    nodes, _ = load_nodes(c["nodi"], c["h_tx"])
-    pulisci_cache(nodes, c)
+
+def filtra_nodi(nodes, c):
+    """Tiene i nodi recenti, non esclusi e abbastanza vicini alla zona da mostrare."""
     visti = [r[4] for r in nodes if r[4]]
     if c["giorni"] and visti:
         limite = max(visti) - c["giorni"] * 86400
@@ -653,10 +652,23 @@ def main():
         nodes = [r for r in nodes if dentro(utili, r[1], r[2], ax0, ay0, z)]
         if not nodes:
             raise SystemExit("Nessun ripetitore in Italia nella zona scelta")
+    return nodes
+
+
+def main():
+    c = argomenti()
+    # la scala dei colori (e la legenda) non parte mai sotto la sensibilita'
+    c["scala_min"] = max(c["scala_min"], c["sens"])
+    aggiorna_nodi(c)
+
+    nodes, _ = load_nodes(c["nodi"], c["h_tx"])
+    pulisci_cache(nodes, c)
+    nodes = filtra_nodi(nodes, c)
     siti = unisci_siti(nodes, c["unisci"])
     print(f"{len(nodes)} apparati, {len(siti)} siti")
 
     z = c["zoom"]
+    s, w, n_, e = c["bbox"]
     gx0, gy0 = map(int, to_px(n_, w, z))
     gx1, gy1 = map(int, to_px(s, e, z))
     if (gx1 - gx0) * (gy1 - gy0) > 450_000_000:
@@ -690,7 +702,7 @@ def main():
     if c["confine"]:
         print("Ritaglio sui confini...", flush=True)
         h_, w_ = migliore.shape
-        m = maschera(anelli, gx0, gy0, w_, h_, z, c["margine_confine"])
+        m = maschera(carica_confini(), gx0, gy0, w_, h_, z, c["margine_confine"])
         for i in range(m.shape[0]):
             riga = np.repeat(m[i], 8)[:w_]
             migliore[i * 8:(i + 1) * 8] *= riga
